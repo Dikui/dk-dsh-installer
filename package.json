@@ -1,0 +1,51 @@
+{
+  "name": "dk-dsh-installer",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Register local git plugin repositories, check for updates, and install built tarballs into the current profile.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src/*.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "docs",
+    "locale"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.2-rc.1 <0.3.0"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --test",
+    "test": "node --test"
+  },
+  "keywords": [
+    "dsh",
+    "plugin",
+    "installer",
+    "developer-tools"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ]
+    }
+  }
+}
