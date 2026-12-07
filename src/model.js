@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   gitTimeoutMs: 20000,
   commandTimeoutMs: 600000,
   defaultBuildCommand: '',
+  autoCheckMinutes: 10,
 })
 
 const STATUS_VALUES = new Set([
@@ -35,10 +36,16 @@ function milliseconds(value, min, max, fallback) {
   return Number.isFinite(number) && number >= min && number <= max ? Math.round(number) : fallback
 }
 
+/** @param {unknown} value @param {number} fallback @returns {number} Whole minutes, 0 meaning disabled. */
+function minutes(value, fallback) {
+  const number = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(number) && number >= 0 && number <= 1440 ? Math.round(number) : fallback
+}
+
 /**
  * Normalize persisted settings while keeping unknown fields out.
  * @param {unknown} input - Raw settings.
- * @returns {{ archiveRoot: string, checkoutRoot: string, scanRoots: string[], gitTimeoutMs: number, commandTimeoutMs: number, defaultBuildCommand: string }} Settings.
+ * @returns {{ archiveRoot: string, checkoutRoot: string, scanRoots: string[], gitTimeoutMs: number, commandTimeoutMs: number, defaultBuildCommand: string, autoCheckMinutes: number }} Settings.
  */
 export function normalizeSettings(input) {
   const value = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {}
@@ -52,6 +59,7 @@ export function normalizeSettings(input) {
     gitTimeoutMs: milliseconds(value.gitTimeoutMs, 1000, 600000, DEFAULT_SETTINGS.gitTimeoutMs),
     commandTimeoutMs: milliseconds(value.commandTimeoutMs, 10000, 3600000, DEFAULT_SETTINGS.commandTimeoutMs),
     defaultBuildCommand: typeof value.defaultBuildCommand === 'string' ? value.defaultBuildCommand.trim() : '',
+    autoCheckMinutes: minutes(value.autoCheckMinutes, DEFAULT_SETTINGS.autoCheckMinutes),
   }
 }
 

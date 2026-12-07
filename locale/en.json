@@ -38,6 +38,8 @@
   "gitTimeout": "Git timeout (ms)",
   "commandTimeout": "Build/pack timeout (ms)",
   "defaultBuild": "Default build command",
+  "autoCheck": "Auto-check interval (minutes)",
+  "autoCheckHint": "0 disables it. The page checks when it opens and while it stays visible; updates are still never pulled automatically.",
   "save": "Save",
   "saving": "Saving…",
   "saved": "Settings saved.",

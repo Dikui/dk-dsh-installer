@@ -414,6 +414,13 @@ export function createOperations(ctx, store) {
       if (typeof input.commandTimeoutMs !== 'number' || input.commandTimeoutMs < 10000 || input.commandTimeoutMs > 3600000) {
         throw new OperationError('invalid-settings', 'commandTimeoutMs must be between 10000 and 3600000')
       }
+      if (input.autoCheckMinutes !== undefined
+        && (typeof input.autoCheckMinutes !== 'number'
+          || !Number.isInteger(input.autoCheckMinutes)
+          || input.autoCheckMinutes < 0
+          || input.autoCheckMinutes > 1440)) {
+        throw new OperationError('invalid-settings', 'autoCheckMinutes must be an integer between 0 and 1440')
+      }
       const saved = await store.setSettings(normalized)
       return { settings: saved }
     },

@@ -38,6 +38,8 @@
   "gitTimeout": "Git 超时（毫秒）",
   "commandTimeout": "构建/打包超时（毫秒）",
   "defaultBuild": "默认构建命令",
+  "autoCheck": "自动检测间隔（分钟）",
+  "autoCheckHint": "0 表示关闭。打开页面时检测一次，之后页面可见时按此间隔检测；只提示更新，不会自动拉取。",
   "save": "保存",
   "saving": "保存中…",
   "saved": "设置已保存。",

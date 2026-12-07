@@ -45,6 +45,8 @@ window.__ModuleLoader__.load({
         gitTimeout: 'Git timeout (ms)',
         commandTimeout: 'Build/pack timeout (ms)',
         defaultBuild: 'Default build command',
+        autoCheck: 'Auto-check interval (minutes)',
+        autoCheckHint: '0 disables it. The page checks when it opens and while it stays visible; updates are still never pulled automatically.',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Settings saved.',
@@ -172,6 +174,8 @@ window.__ModuleLoader__.load({
         gitTimeout: 'Git 超时（毫秒）',
         commandTimeout: '构建/打包超时（毫秒）',
         defaultBuild: '默认构建命令',
+        autoCheck: '自动检测间隔（分钟）',
+        autoCheckHint: '0 表示关闭。打开页面时检测一次，之后页面可见时按此间隔检测；只提示更新，不会自动拉取。',
         save: '保存',
         saving: '保存中…',
         saved: '设置已保存。',
@@ -683,28 +687,58 @@ window.__ModuleLoader__.load({
         }
       }, [post])
 
-      const checkAll = useCallback(async () => {
+      const checkingRef = useRef(false)
+      const autoStarted = useRef(false)
+      const lastAutoCheckAt = useRef(0)
+      const reposRef = useRef([])
+      const busyRef = useRef(null)
+
+      const runCheck = useCallback(async (silent) => {
+        if (checkingRef.current) return
+        checkingRef.current = true
+        lastAutoCheckAt.current = Date.now()
         setChecking(true)
-        setNotice(null)
+        if (!silent) setNotice(null)
         try {
           await post('check')
           await reloadAfter()
-          notify(tr('toastChecked'))
+          if (!silent) notify(tr('toastChecked'))
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error), 'error')
         } finally {
+          checkingRef.current = false
           setChecking(false)
         }
       }, [notify, post, reloadAfter, tr])
 
-      const autoChecked = useRef(false)
+      const checkAll = useCallback(() => runCheck(false), [runCheck])
+
+      const autoCheckMinutes = Number(data?.settings?.autoCheckMinutes) || 0
+
       useEffect(() => {
-        if (data === null || autoChecked.current) return
-        if (!Array.isArray(data.repos) || data.repos.length === 0) return
-        autoChecked.current = true
-        if (data.repos.every((repo) => repo.lastCheck?.at !== undefined)) return
-        void checkAll()
-      }, [data, checkAll])
+        if (autoStarted.current || autoCheckMinutes <= 0) return
+        if (!Array.isArray(data?.repos) || data.repos.length === 0) return
+        autoStarted.current = true
+        void runCheck(true)
+      }, [autoCheckMinutes, data, runCheck])
+
+      useEffect(() => {
+        if (autoCheckMinutes <= 0 || typeof document === 'undefined') return undefined
+        const intervalMs = Math.max(1, Math.round(autoCheckMinutes)) * 60_000
+        const due = () => document.visibilityState === 'visible'
+          && busyRef.current === null
+          && reposRef.current.length > 0
+          && Date.now() - lastAutoCheckAt.current >= intervalMs
+        const tick = () => {
+          if (due()) void runCheck(true)
+        }
+        const timer = setInterval(tick, intervalMs)
+        document.addEventListener('visibilitychange', tick)
+        return () => {
+          clearInterval(timer)
+          document.removeEventListener('visibilitychange', tick)
+        }
+      }, [autoCheckMinutes, runCheck])
 
       const register = useCallback(async (payload, fromForm) => {
         setBusyId('register')
@@ -761,6 +795,7 @@ window.__ModuleLoader__.load({
               scanRoots: scanRootsText.split('\n').map((line) => line.trim()).filter(Boolean),
               gitTimeoutMs: Number(settingsDraft.gitTimeoutMs),
               commandTimeoutMs: Number(settingsDraft.commandTimeoutMs),
+              autoCheckMinutes: Number(settingsDraft.autoCheckMinutes),
             },
           })
           await reloadAfter()
@@ -842,6 +877,8 @@ window.__ModuleLoader__.load({
       }, [remove, tr])
 
       const repos = Array.isArray(data?.repos) ? data.repos : []
+      reposRef.current = repos
+      busyRef.current = busyId
       const updates = repos.filter((repo) => repo.flags?.hasUpdate === true).length
       const changes = repos.filter((repo) => repo.dirty === true || repo.sourceChanged === true).length
       const missing = repos.filter((repo) => repo.installed !== true).length
@@ -931,6 +968,16 @@ window.__ModuleLoader__.load({
                     max: 3600000,
                     value: settingsDraft?.commandTimeoutMs ?? 600000,
                     onChange: (event) => setSettingsDraft((current) => ({ ...current, commandTimeoutMs: Number(event.target.value) })),
+                  })),
+                h(Field, { label: tr('autoCheck'), hint: tr('autoCheckHint') },
+                  h('input', {
+                    className: 'dki-input',
+                    type: 'number',
+                    min: 0,
+                    max: 1440,
+                    step: 1,
+                    value: settingsDraft?.autoCheckMinutes ?? 10,
+                    onChange: (event) => setSettingsDraft((current) => ({ ...current, autoCheckMinutes: Number(event.target.value) })),
                   })),
                 h(Field, { label: tr('defaultBuild'), wide: true },
                   h('input', {

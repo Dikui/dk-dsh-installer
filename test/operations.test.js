@@ -94,6 +94,15 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
   }
   const operations = createOperations({ get: (name) => (name === 'pluginManager' ? manager : undefined) }, store)
 
+  await assert.rejects(operations.settings({
+    archiveRoot: archive,
+    checkoutRoot: checkouts,
+    scanRoots: [base],
+    gitTimeoutMs: 20000,
+    commandTimeoutMs: 60000,
+    autoCheckMinutes: 12.5,
+  }), (error) => error?.code === 'invalid-settings' && /autoCheckMinutes/.test(error?.detail ?? ''))
+
   await operations.settings({
     archiveRoot: archive,
     checkoutRoot: checkouts,
@@ -119,6 +128,7 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
   const listed = await operations.list()
   assert.equal(listed.repos[0].installed, true)
   assert.equal(listed.repos[0].status, 'current')
+  assert.equal(listed.settings.autoCheckMinutes, 10)
 
   const uninstalled = await operations.uninstall(registered.repo.id)
   assert.equal(calls[1].operation, 'remove')

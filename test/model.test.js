@@ -20,6 +20,7 @@ test('normalizeSettings fills defaults and clamps timeouts', () => {
     gitTimeoutMs: 5,
     commandTimeoutMs: 9_999_999,
     defaultBuildCommand: '  pnpm build  ',
+    autoCheckMinutes: 5,
   })
   assert.equal(settings.archiveRoot, '~/tarballs')
   assert.equal(settings.checkoutRoot, DEFAULT_SETTINGS.checkoutRoot)
@@ -27,6 +28,17 @@ test('normalizeSettings fills defaults and clamps timeouts', () => {
   assert.equal(settings.gitTimeoutMs, DEFAULT_SETTINGS.gitTimeoutMs)
   assert.equal(settings.commandTimeoutMs, DEFAULT_SETTINGS.commandTimeoutMs)
   assert.equal(settings.defaultBuildCommand, 'pnpm build')
+  assert.equal(settings.autoCheckMinutes, 5)
+})
+
+test('normalizeSettings limits auto-check minutes and allows disabling', () => {
+  assert.equal(normalizeSettings({}).autoCheckMinutes, 10)
+  assert.equal(normalizeSettings({ autoCheckMinutes: 0 }).autoCheckMinutes, 0)
+  assert.equal(normalizeSettings({ autoCheckMinutes: 45 }).autoCheckMinutes, 45)
+  assert.equal(normalizeSettings({ autoCheckMinutes: '15' }).autoCheckMinutes, 15)
+  assert.equal(normalizeSettings({ autoCheckMinutes: -1 }).autoCheckMinutes, 10)
+  assert.equal(normalizeSettings({ autoCheckMinutes: 5000 }).autoCheckMinutes, 10)
+  assert.equal(normalizeSettings({ autoCheckMinutes: Number.NaN }).autoCheckMinutes, 10)
 })
 
 test('normalizeRegistry drops invalid and duplicate entries', () => {
