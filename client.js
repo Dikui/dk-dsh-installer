@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
         scanFound: 'Found {n} package(s) that are not registered yet.',
         scanNoCheckout: 'No remote URL was found. Register the git URL manually.',
         scanAdd: 'Register this repository',
+        scanAddHttps: 'Register with HTTPS',
         settings: 'Settings',
         settingsTitle: 'Installer settings',
         archiveRoot: 'Tarball archive directory',
@@ -159,6 +160,7 @@ window.__ModuleLoader__.load({
         scanFound: '找到 {n} 个尚未登记的包。',
         scanNoCheckout: '没有找到远端地址，请手动登记 Git 地址。',
         scanAdd: '登记这个仓库',
+        scanAddHttps: '使用 HTTPS 登记',
         settings: '设置',
         settingsTitle: '安装器设置',
         archiveRoot: '压缩包归档目录',
@@ -703,6 +705,7 @@ window.__ModuleLoader__.load({
 
       const register = useCallback(async (payload, fromForm) => {
         setBusyId('register')
+        setNotice(null)
         if (fromForm) setFormError(null)
         try {
           await post('register', payload)
@@ -1011,7 +1014,7 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'dki-suggestion-main' },
                     h('div', { className: 'dki-suggestion-title' }, suggestion.packageName, suggestion.version ? ` · v${suggestion.version}` : ''),
                     h('div', { className: 'dki-suggestion-sub' }, suggestion.checkout ?? suggestion.tarball ?? suggestion.spec),
-                    suggestion.checkout === undefined
+                    !suggestion.found
                       ? h('div', { className: 'dki-suggestion-sub' }, tr('scanNoCheckout'))
                       : null),
                   suggestion.found === true
@@ -1020,7 +1023,7 @@ window.__ModuleLoader__.load({
                       className: 'dki-btn dki-btn-primary',
                       disabled: busyId === 'register',
                       onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, false) },
-                    }, busyId === 'register' ? tr('registering') : tr('scanAdd'))
+                    }, busyId === 'register' ? tr('registering') : tr(/^https:\/\//i.test(suggestion.url) ? 'scanAddHttps' : 'scanAdd'))
                     : null))))
             : null,
 

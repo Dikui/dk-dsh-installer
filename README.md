@@ -9,7 +9,7 @@
 - **安装**：`git fetch` → `git checkout --detach origin/<branch>` → 构建 → `npm pack` 到新的时间戳目录 → 交给 DSH 的 `pluginManager.installBundle` 安装。
 - **只以远端分支为源**：本地开发目录不参与安装。工作区里的未提交改动、未 push 的提交永远不会被装进 profile。
 - **重装同版本**：每次使用新的 tgz 路径，复用官方安装器的 HMR/回滚能力，不依赖软链接。
-- **扫描**当前 profile 里以 `file:` 安装的插件，以及常见项目目录里的插件仓库，给出登记建议（优先读取仓库的 origin 地址）。
+- **扫描**当前 profile 里以 `file:` 安装的插件，以及常见项目目录里的插件仓库，优先从仓库的 origin 生成登记建议。扫描到标准 GitHub SSH 地址时，点击「使用 HTTPS 登记」即可，不会改写本地 origin。只配了 SSH 密钥的私有仓库仍可手动填写 SSH 地址。
 
 ## 安装本插件
 

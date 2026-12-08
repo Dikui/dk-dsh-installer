@@ -23,6 +23,51 @@ function git(repo, ...args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
 }
 
+// Regression: scanning a GitHub origin previously registered SSH and timed out before authentication.
+test('scan suggests HTTPS for standard GitHub SSH remotes only', async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), 'dki-scan-'))
+  const previousProfile = process.env.DSH_PROFILE_DIR
+  process.env.DSH_PROFILE_DIR = profile
+  t.after(async () => {
+    if (previousProfile === undefined) delete process.env.DSH_PROFILE_DIR
+    else process.env.DSH_PROFILE_DIR = previousProfile
+    await rm(profile, { recursive: true, force: true })
+  })
+
+  const origin = 'git@github.com:demo/Plugin.git'
+  const cases = [
+    ['checkout', undefined, 'https://github.com/demo/Plugin.git'],
+    ['manifest-ssh', 'git+ssh://git@github.com/demo/plugin.git', 'https://github.com/demo/plugin.git'],
+    ['ssh-443', 'ssh://git@ssh.github.com:443/demo/plugin.git', 'https://github.com/demo/plugin.git'],
+    ['custom-host', 'git@github.com.example:demo/plugin', 'git@github.com.example:demo/plugin'],
+    ['custom-port', 'ssh://git@github.com:2222/demo/plugin', 'ssh://git@github.com:2222/demo/plugin'],
+    ['https', 'git+https://github.com/demo/Plugin.git', 'https://github.com/demo/Plugin.git'],
+    ['blank', '   ', undefined],
+    ['no-remote', undefined, undefined],
+  ]
+  const dependencies = {}
+  for (const [name, repository] of cases) {
+    await mkdir(join(profile, name))
+    await writeFile(join(profile, name, 'package.json'), JSON.stringify({ name, repository }))
+    dependencies[name] = `file:${name}`
+  }
+  const checkout = join(profile, 'checkout')
+  git(checkout, 'init', '-q')
+  git(checkout, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init')
+  git(checkout, 'remote', 'add', 'origin', origin)
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies }))
+
+  // Stand in for the empty registry; the scan reads real local manifests and git metadata.
+  const operations = createOperations({}, { repos: () => [], settings: () => ({ scanRoots: [], gitTimeoutMs: 5000 }) })
+  const { suggestions } = await operations.scan()
+  for (const [name, , expected] of cases) {
+    const suggestion = suggestions.find((item) => item.packageName === name)
+    assert.equal(suggestion.url, expected, name)
+    assert.equal(suggestion.found, expected !== undefined, name)
+  }
+  assert.equal(git(checkout, 'config', 'remote.origin.url'), origin)
+})
+
 test('installs only the remote branch and reports updates', async () => {
   const base = await mkdtemp(join(tmpdir(), 'dki-operations-'))
   const home = join(base, 'home')

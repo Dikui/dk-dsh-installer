@@ -639,10 +639,8 @@ export function createOperations(ctx, store) {
           roots: settings.scanRoots.map((root) => resolve(expandHome(root))),
           timeout: settings.gitTimeoutMs,
         })
-        let url = checkout === undefined
-          ? undefined
-          : (await checkoutInfo(checkout, settings.gitTimeoutMs)).remote
-        if (url === undefined || url.length === 0) url = repositoryUrl(manifest)
+        const origin = checkout === undefined ? undefined : (await checkoutInfo(checkout, settings.gitTimeoutMs)).remote
+        const url = scanRegistrationUrl(origin || manifest?.repository?.url || manifest?.repository)
         suggestions.push({
           packageName,
           version: typeof manifest.version === 'string' ? manifest.version : undefined,
@@ -659,11 +657,15 @@ export function createOperations(ctx, store) {
   }
 }
 
-/** @param {any} manifest @returns {string | undefined} Repository URL. */
-function repositoryUrl(manifest) {
-  const url = manifest?.repository?.url ?? manifest?.repository
-  if (typeof url !== 'string') return undefined
-  return url.replace(/^git\+/, '').replace(/\.git$/, '')
+/** Prefer HTTPS in scan suggestions only; never rewrite a checkout or a manually supplied remote. */
+function scanRegistrationUrl(value) {
+  if (typeof value !== 'string') return undefined
+  const url = value.trim().replace(/^git\+/, '')
+  if (!url) return undefined
+  // Match only GitHub's public SSH endpoints and owner/repository paths (not host aliases or custom ports).
+  const match = /^(?:git@github\.com:|ssh:\/\/git@(?:github\.com(?::22)?|ssh\.github\.com:443)\/)([a-z\d-]+)\/([\w.-]+)\/?$/i.exec(url)
+  if (!match || match[2] === '.' || match[2] === '..') return url
+  return `https://github.com/${match[1]}/${match[2]}`
 }
 
 /**

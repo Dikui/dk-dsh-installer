@@ -7,7 +7,7 @@
 - **概览**：已登记仓库、已是最新、可安装、可更新、需要处理的数量。
 - **设置**：归档目录、克隆缓存目录（checkoutRoot）、扫描目录、git/命令超时、默认构建命令、自动检测间隔（分钟，0 关闭）。
 - **登记新插件**：git 地址（HTTPS/SSH，必填）；可指定分支（默认 `main`）和构建命令。
-- **待登记建议**：扫描当前 profile 的 `file:` 依赖与常见项目目录，尝试读取每个插件的 origin 地址，点击“登记”即可加入。
+- **待登记建议**：扫描当前 profile 的 `file:` 依赖与常见项目目录，优先读取插件仓库的 origin，找不到时使用包清单里的仓库地址。标准 GitHub SSH 地址会建议「使用 HTTPS 登记」；手动登记仍按输入的协议连接，不修改原仓库。
 - **仓库卡片**：状态、分支、包版本、远端 commit、克隆缓存目录、上次安装信息；按状态提供“检查 / 从远端构建安装 / 重装 / 卸载 / 移出列表”。
 
 ## 状态
@@ -23,7 +23,7 @@
 ## 安装流水线
 
 1. 解析 `git`/`npm`/`tar` 路径；`GIT_TERMINAL_PROMPT=0`，有构建命令时 `npm pack --ignore-scripts`；SSH 通过 `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=15'` 非交互执行。
-2. 克隆缓存缺失时 `git clone` 到 `<checkoutRoot>/<仓库名>`；已有缓存则校验 origin 与登记地址一致，不一致直接失败。
+2. 克隆缓存缺失时 `git clone` 到 `<checkoutRoot>/<仓库名>`；已有缓存则校验 origin 与登记地址一致，不一致直接失败。若同一仓库留有旧 SSH 缓存而本次要用 HTTPS，先核实报错路径确实是该仓库的克隆缓存，再将该缓存目录移走并重试；无需改动开发目录或其他仓库的缓存。
 3. `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>` 强制刷新远端分支引用。
 4. `git checkout --quiet --force --detach origin/<branch>`，把工作区重置到远端分支的最新提交。
 5. 确认克隆根就是包根、`dsh.bundle.patch` 存在。

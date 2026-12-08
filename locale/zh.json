@@ -30,6 +30,7 @@
   "scanFound": "找到 {n} 个尚未登记的包。",
   "scanNoCheckout": "没有找到远端地址，请手动登记 Git 地址。",
   "scanAdd": "登记这个仓库",
+  "scanAddHttps": "使用 HTTPS 登记",
   "settings": "设置",
   "settingsTitle": "安装器设置",
   "archiveRoot": "压缩包归档目录",

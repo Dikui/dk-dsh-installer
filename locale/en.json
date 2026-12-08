@@ -30,6 +30,7 @@
   "scanFound": "Found {n} package(s) that are not registered yet.",
   "scanNoCheckout": "No remote URL was found. Register the git URL manually.",
   "scanAdd": "Register this repository",
+  "scanAddHttps": "Register with HTTPS",
   "settings": "Settings",
   "settingsTitle": "Installer settings",
   "archiveRoot": "Tarball archive directory",
