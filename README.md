@@ -50,6 +50,7 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 ## 开发
 
 ```bash
+npm ci          # 安装组件测试依赖
 npm run check   # 语法检查 + node:test
 ```
 

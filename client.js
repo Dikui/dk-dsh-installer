@@ -22,21 +22,18 @@ window.__ModuleLoader__.load({
         addRepo: 'Register a repository',
         addRepoTitle: 'Register a plugin repository',
         urlLabel: 'Git URL',
-        urlHint: 'HTTPS or SSH. The repository is cloned into the cache once, then every install builds its remote branch.',
+        urlHint: 'HTTPS or SSH.',
         branchLabel: 'Branch',
-        branchHint: 'Remote branch to build from. Defaults to main.',
         buildLabel: 'Build command (optional)',
-        buildHint: 'Run inside the clone before npm pack, for example pnpm build. Leave empty when the package has no build step.',
+        buildHint: 'Runs before npm pack.',
         register: 'Register',
         registering: 'Registering…',
         cancel: 'Cancel',
         scan: 'Scan installed plugins',
         scanning: 'Scanning…',
-        scanTitle: 'Installed local packages',
-        scanEmpty: 'No file: dependencies were found in this profile.',
-        scanFound: 'Found {n} package(s) that are not registered yet.',
-        scanNoCheckout: 'No remote URL was found. Register the git URL manually.',
-        scanAdd: 'Register this repository',
+        scanTitle: 'Unregistered plugins',
+        scanEmpty: 'No plugins to register.',
+        scanNoCheckout: 'No remote URL. Enter the Git URL manually.',
         scanAddHttps: 'Register with HTTPS',
         settings: 'Settings',
         settingsTitle: 'Installer settings',
@@ -56,7 +53,7 @@ window.__ModuleLoader__.load({
         statErrors: 'Errors',
         statMissing: 'Not installed',
         emptyTitle: 'No repositories registered',
-        emptyBody: 'Register a git URL. The installer clones it into the cache, reads the package name, then builds the remote branch and installs it through the official plugin manager.',
+        emptyBody: 'Enter a Git URL or scan installed plugins.',
         statusCurrent: 'Up to date',
         statusRemoteAhead: 'Remote update',
         statusNotInstalled: 'Not installed',
@@ -145,21 +142,18 @@ window.__ModuleLoader__.load({
         addRepo: '登记仓库',
         addRepoTitle: '登记插件仓库',
         urlLabel: 'Git 地址',
-        urlHint: '支持 HTTPS 或 SSH。首次登记时克隆到缓存目录，之后每次安装都从远端分支构建。',
+        urlHint: '支持 HTTPS 或 SSH。',
         branchLabel: '分支',
-        branchHint: '从哪个远端分支构建安装，默认 main。',
         buildLabel: '构建命令（可选）',
-        buildHint: '在克隆目录内、npm pack 之前执行，例如 pnpm build。没有构建步骤时留空。',
+        buildHint: '在 npm pack 前执行。',
         register: '登记',
         registering: '登记中…',
         cancel: '取消',
         scan: '扫描已安装插件',
         scanning: '扫描中…',
-        scanTitle: '已安装的本地包',
-        scanEmpty: '当前 profile 中没有找到 file: 本地依赖。',
-        scanFound: '找到 {n} 个尚未登记的包。',
-        scanNoCheckout: '没有找到远端地址，请手动登记 Git 地址。',
-        scanAdd: '登记这个仓库',
+        scanTitle: '待登记插件',
+        scanEmpty: '没有待登记的插件。',
+        scanNoCheckout: '无远端地址，请手动填写 Git 地址。',
         scanAddHttps: '使用 HTTPS 登记',
         settings: '设置',
         settingsTitle: '安装器设置',
@@ -179,7 +173,7 @@ window.__ModuleLoader__.load({
         statErrors: '错误',
         statMissing: '未安装',
         emptyTitle: '还没有登记仓库',
-        emptyBody: '登记一个 Git 地址。安装器会克隆到缓存、读取包名，再从远端分支构建并通过官方插件管理器安装。',
+        emptyBody: '输入 Git 地址，或扫描已安装插件。',
         statusCurrent: '已是最新',
         statusRemoteAhead: '远端有更新',
         statusNotInstalled: '未安装',
@@ -422,8 +416,8 @@ window.__ModuleLoader__.load({
       return typeof value === 'string' ? value.slice(0, 8) : '—'
     }
 
-    function bulletCount(template, count) {
-      return String(template).replace('{n}', String(count))
+    function suggestionKey({ packageName, spec }) {
+      return `${packageName}:${spec}`
     }
 
     function StatusBadge({ repo, tr }) {
@@ -559,6 +553,7 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState(null)
       const [checking, setChecking] = useState(false)
       const [busyId, setBusyId] = useState(null)
+      const [registeringKey, setRegisteringKey] = useState(null)
       const [formOpen, setFormOpen] = useState(false)
       const [formError, setFormError] = useState(null)
       const [urlValue, setUrlValue] = useState('')
@@ -703,18 +698,23 @@ window.__ModuleLoader__.load({
         }
       }, [autoCheckMinutes, runCheck])
 
-      const register = useCallback(async (payload, fromForm) => {
-        setBusyId('register')
+      const register = useCallback(async (payload, key = 'form') => {
+        if (registeringKey !== null || scanning) return
+        const fromForm = key === 'form'
+        setRegisteringKey(key)
         setNotice(null)
         if (fromForm) setFormError(null)
         try {
-          await post('register', payload)
-          setFormOpen(false)
-          setFormError(null)
-          setUrlValue('')
-          setBranchValue('main')
-          setBuildValue('')
-          setSuggestions(null)
+          const { repo } = await post('register', payload)
+          if (fromForm) {
+            setFormOpen(false)
+            setFormError(null)
+            setUrlValue('')
+            setBranchValue('main')
+            setBuildValue('')
+          }
+          setSuggestions((items) => items?.filter((item) =>
+            suggestionKey(item) !== key && item.packageName !== repo.packageName) ?? null)
           await reloadAfter()
           notify(tr('toastRegistered'))
         } catch (error) {
@@ -722,9 +722,9 @@ window.__ModuleLoader__.load({
           if (fromForm) setFormError(message)
           else notify(message, 'error')
         } finally {
-          setBusyId(null)
+          setRegisteringKey(null)
         }
-      }, [notify, post, reloadAfter, tr])
+      }, [notify, post, registeringKey, reloadAfter, scanning, tr])
 
       const submitForm = useCallback((event) => {
         event.preventDefault()
@@ -732,7 +732,7 @@ window.__ModuleLoader__.load({
           setFormError(tr('urlLabel'))
           return
         }
-        void register({ url: urlValue, branch: branchValue, buildCommand: buildValue }, true)
+        void register({ url: urlValue, branch: branchValue, buildCommand: buildValue })
       }, [branchValue, buildValue, register, tr, urlValue])
 
       const scan = useCallback(async () => {
@@ -837,7 +837,7 @@ window.__ModuleLoader__.load({
 
       const repos = Array.isArray(data?.repos) ? data.repos : []
       reposRef.current = repos
-      busyRef.current = busyId
+      busyRef.current = busyId ?? registeringKey
       const updates = repos.filter((repo) => repo.flags?.hasUpdate === true).length
       const errors = repos.filter((repo) => repo.status === 'error').length
       const missing = repos.filter((repo) => repo.installed !== true).length
@@ -968,7 +968,7 @@ window.__ModuleLoader__.load({
                       placeholder: 'https://github.com/owner/plugin.git',
                       onChange: (event) => setUrlValue(event.target.value),
                     })),
-                  h(Field, { label: tr('branchLabel'), hint: tr('branchHint'), wide: true },
+                  h(Field, { label: tr('branchLabel'), wide: true },
                     h('input', {
                       className: 'dki-input',
                       value: branchValue,
@@ -989,8 +989,8 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'submit',
                     className: 'dki-btn dki-btn-primary',
-                    disabled: busyId === 'register',
-                  }, busyId === 'register' ? tr('registering') : tr('register')),
+                    disabled: registeringKey !== null || scanning,
+                  }, registeringKey === 'form' ? tr('registering') : tr('register')),
                   h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: () => setFormOpen(false) }, tr('cancel')))))
             : null,
 
@@ -999,18 +999,18 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dki-btn dki-btn-ghost',
-              disabled: scanning,
+              disabled: scanning || registeringKey !== null,
               onClick: () => { void scan() },
             }, scanning ? tr('scanning') : tr('scan'))),
 
           suggestions !== null
             ? h('section', { className: 'dki-panel' },
               h('div', { className: 'dki-panel-head' },
-                h('h2', null, tr('scanTitle')),
+                h('h2', null, tr('scanTitle'), ' ', h('span', { className: 'dki-section-count' }, `· ${suggestions.length}`)),
                 h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: () => setSuggestions(null) }, tr('close'))),
-              h('div', { className: 'dki-muted' }, suggestions.length === 0 ? tr('scanEmpty') : bulletCount(tr('scanFound'), suggestions.length)),
+              suggestions.length === 0 ? h('div', { className: 'dki-muted' }, tr('scanEmpty')) : null,
               h('div', { className: 'dki-suggestions' },
-                suggestions.map((suggestion) => h('div', { className: 'dki-suggestion', key: `${suggestion.packageName}:${suggestion.spec}` },
+                suggestions.map((suggestion) => h('div', { className: 'dki-suggestion', key: suggestionKey(suggestion) },
                   h('div', { className: 'dki-suggestion-main' },
                     h('div', { className: 'dki-suggestion-title' }, suggestion.packageName, suggestion.version ? ` · v${suggestion.version}` : ''),
                     h('div', { className: 'dki-suggestion-sub' }, suggestion.checkout ?? suggestion.tarball ?? suggestion.spec),
@@ -1021,9 +1021,9 @@ window.__ModuleLoader__.load({
                     ? h('button', {
                       type: 'button',
                       className: 'dki-btn dki-btn-primary',
-                      disabled: busyId === 'register',
-                      onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, false) },
-                    }, busyId === 'register' ? tr('registering') : tr(/^https:\/\//i.test(suggestion.url) ? 'scanAddHttps' : 'scanAdd'))
+                      disabled: registeringKey !== null || scanning,
+                      onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, suggestionKey(suggestion)) },
+                    }, registeringKey === suggestionKey(suggestion) ? tr('registering') : tr(/^https:\/\//i.test(suggestion.url) ? 'scanAddHttps' : 'register'))
                     : null))))
             : null,
 
