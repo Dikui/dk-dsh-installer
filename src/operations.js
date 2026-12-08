@@ -52,8 +52,31 @@ export class OperationError extends Error {
   }
 }
 
-/** @returns {string} Current profile directory. */
-export function profileDirectory() {
+/**
+ * The Host's profile service. The service accessor is used first because it is
+ * how this plugin already reaches services that are not listed in `inject`.
+ * @param {any} [ctx] - Host context.
+ * @returns {any} Profile context, when the Host provides one.
+ */
+function hostProfileContext(ctx) {
+  return ctx?.get?.('profileContext') ?? ctx?.profileContext
+}
+
+/**
+ * The active profile directory exposed by the Host.
+ * The DSH process has no DSH_PROFILE_DIR/DSH_PROFILE: dsh-shell-env sets them
+ * only in the shells it spawns for tool calls. Keep the environment as a
+ * fallback for shells and tests that do not build a Host context.
+ * @param {any} [ctx] - Host context.
+ * @returns {string} Current profile directory.
+ */
+export function profileDirectory(ctx) {
+  const context = hostProfileContext(ctx)
+  const fromContext = typeof context === 'string'
+    ? context
+    : [context?.dir, context?.directory, context?.profileDir]
+      .find((value) => typeof value === 'string' && value.trim().length > 0)
+  if (typeof fromContext === 'string' && fromContext.trim().length > 0) return fromContext.trim()
   const configured = process.env.DSH_PROFILE_DIR
   if (configured !== undefined && configured.trim().length > 0) return configured.trim()
   const home = process.env.DSH_HOME !== undefined && process.env.DSH_HOME.trim().length > 0
@@ -62,16 +85,31 @@ export function profileDirectory() {
   return join(home, 'profiles', process.env.DSH_PROFILE ?? 'desktop')
 }
 
-/** @returns {Promise<{ dir: string, manifest: any, path: string }>} Profile manifest. */
-async function readProfile() {
-  const dir = profileDirectory()
+/**
+ * @param {any} [ctx] - Host context.
+ * @param {string} dir - Profile directory.
+ * @returns {string} Profile name.
+ */
+function profileName(ctx, dir) {
+  const context = hostProfileContext(ctx)
+  const fromContext = context !== null && typeof context === 'object' ? context.name : undefined
+  if (typeof fromContext === 'string' && fromContext.trim().length > 0) return fromContext.trim()
+  return process.env.DSH_PROFILE ?? basename(dir)
+}
+
+/**
+ * @param {any} [ctx] - Host context.
+ * @returns {Promise<{ dir: string, name: string, manifest: any, path: string }>} Profile manifest.
+ */
+async function readProfile(ctx) {
+  const dir = profileDirectory(ctx)
   const path = join(dir, 'package.json')
   const result = await readJson(path)
   if (!result.ok) throw new OperationError('profile-missing', `${path}: ${result.message ?? result.reason}`)
   if (result.value === null || typeof result.value !== 'object' || Array.isArray(result.value)) {
     throw new OperationError('profile-missing', `${path} is not a profile manifest`)
   }
-  return { dir, manifest: result.value, path }
+  return { dir, name: profileName(ctx, dir), manifest: result.value, path }
 }
 
 /** @param {any} manifest @param {string} name @returns {string | undefined} Saved dependency spec. */
@@ -289,10 +327,11 @@ async function uniqueArchiveDirectory(name, root) {
  * Read a registered repository without fetching.
  * @param {any} store - Registry store.
  * @param {any} repo - Registry entry.
+ * @param {any} [ctx] - Host context.
  * @returns {Promise<any>} Enriched entry.
  */
-async function inspect(store, repo) {
-  return derive(repo, store.settings(), await readProfile())
+async function inspect(store, repo, ctx) {
+  return derive(repo, store.settings(), await readProfile(ctx))
 }
 
 /**
@@ -304,7 +343,7 @@ async function inspect(store, repo) {
  */
 export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch } = {}) {
   const busy = new Set()
-  const profileDir = resolve(profileDirectory())
+  const profileDir = resolve(profileDirectory(ctx))
   let installer = { version: INSTALLER_VERSION, status: 'unchecked' }
   let lastInstall
   let checkingInstaller = false
@@ -388,15 +427,15 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
   })
 
   const settle = async (repo, extra = {}) => {
-    const profile = await readProfile()
-    return { repo, profile: { name: process.env.DSH_PROFILE ?? basename(profile.dir), dir: profile.dir }, ...extra }
+    const profile = await readProfile(ctx)
+    return { repo, profile: { name: profile.name, dir: profile.dir }, ...extra }
   }
 
   const operations = {
     registryPath: store.path,
 
     async list() {
-      const profile = await readProfile()
+      const profile = await readProfile(ctx)
       const repos = []
       for (const repo of store.repos()) {
         try {
@@ -411,7 +450,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         }
       }
       return {
-        profile: { name: process.env.DSH_PROFILE ?? basename(profile.dir), dir: profile.dir },
+        profile: { name: profile.name, dir: profile.dir },
         registryPath: store.path,
         settings: store.settings(),
         repos,
@@ -443,7 +482,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           ...(fetchError === undefined ? {} : { error: fetchError }),
         }
         try {
-          repo = await inspect(store, { ...current, lastCheck })
+          repo = await inspect(store, { ...current, lastCheck }, ctx)
         } catch (error) {
           repo = {
             ...current,
@@ -513,7 +552,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         addedAt: new Date().toISOString(),
       }
       await store.add(repo)
-      return settle(await inspect(store, repo), { cloned })
+      return settle(await inspect(store, repo, ctx), { cloned })
     },
 
     async remove(id) {
@@ -566,7 +605,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         if (repo === undefined) throw new OperationError('not-found', id)
         if (repo.packageName === INSTALLER_PACKAGE) throw new OperationError('operation-error', 'the installer cannot install itself')
         const eligible = async () => {
-          const profile = await readProfile()
+          const profile = await readProfile(ctx)
           return trackedInstall(repo, dependencySpec(profile.manifest, repo.packageName), profile.dir)
         }
         if (batch && !(await eligible())) return { status: 'skipped' }
@@ -654,7 +693,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           throw new OperationError('install-failed', String(detail).slice(-6000))
         }
 
-        const profile = await readProfile()
+        const profile = await readProfile(ctx)
         const savedSpec = dependencySpec(profile.manifest, repo.packageName)
         if (savedSpec === undefined) throw new OperationError('install-failed', 'the profile does not list the package after installation')
         if (dependencyPath(savedSpec, profile.dir) !== resolve(packed.tarball)) {
@@ -707,7 +746,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         })
         if (batch) return { status: 'updated', application: result.application }
 
-        const enriched = await inspect(store, store.find(id))
+        const enriched = await inspect(store, store.find(id), ctx)
         return settle(enriched, { result: installSummary(result), install: lastInstall })
       } finally {
         busy.delete(id)
@@ -736,9 +775,9 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           throw new OperationError('uninstall-failed', String(result?.error?.detail ?? result?.error?.code ?? 'the plugin manager rejected the removal'))
         }
         await store.update(id, { lastInstall: undefined })
-        const profile = await readProfile()
+        const profile = await readProfile(ctx)
         const stillInstalled = dependencySpec(profile.manifest, repo.packageName) !== undefined
-        return { repo: await inspect(store, store.find(id)), result: installSummary(result), stillInstalled }
+        return { repo: await inspect(store, store.find(id), ctx), result: installSummary(result), stillInstalled }
       } finally {
         busy.delete(id)
       }
@@ -746,7 +785,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
 
     async scan() {
       const settings = store.settings()
-      const profile = await readProfile()
+      const profile = await readProfile(ctx)
       const dependencies = profile.manifest.dependencies
       if (dependencies === null || typeof dependencies !== 'object' || Array.isArray(dependencies)) {
         return { suggestions: [], scanned: 0 }
@@ -803,7 +842,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     install: mutation((id) => operations.install(id)),
     uninstall: mutation(operations.uninstall),
     updateAll: exclusiveMutation(async () => {
-      const profile = await readProfile()
+      const profile = await readProfile(ctx)
       const result = { updated: [], failed: [], skipped: [], current: 0 }
       const candidates = []
       for (const repo of store.repos()) {
