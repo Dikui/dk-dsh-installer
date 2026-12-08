@@ -18,8 +18,13 @@ const STATUS_VALUES = new Set([
   'update-unknown',
   'not-installed',
   'missing',
+  'archive-missing',
   'error',
 ])
+
+// A registry entry is fetched from one of three places. Entries written before
+// the source field existed only carry a URL and keep the remote pipeline.
+const SOURCE_VALUES = new Set(['git', 'local-git', 'tgz'])
 
 /** @param {unknown} value @returns {string | undefined} */
 function text(value) {
@@ -59,7 +64,7 @@ export function normalizeSettings(input) {
   }
 }
 
-/** @param {unknown} value @returns {{ at: string, error?: string, hasUpdate?: boolean } | undefined} */
+/** @param {unknown} value @returns {{ at: string, error?: string, hasUpdate?: boolean, dirty?: boolean } | undefined} */
 function normalizeCheck(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const at = text(value.at)
@@ -68,6 +73,7 @@ function normalizeCheck(value) {
   const error = text(value.error)
   if (error !== undefined) result.error = error
   if (typeof value.hasUpdate === 'boolean') result.hasUpdate = value.hasUpdate
+  if (typeof value.dirty === 'boolean') result.dirty = value.dirty
   return result
 }
 
@@ -81,18 +87,23 @@ function normalizeInstall(value) {
     at,
     version,
     commit: text(value.commit),
+    digest: text(value.digest),
     archive: text(value.archive),
     tarball: text(value.tarball),
     application: text(value.application),
     restartReason: text(value.restartReason),
     hostRun: text(value.hostRun),
+    dirty: typeof value.dirty === 'boolean' ? value.dirty : undefined,
   }
   return Object.fromEntries(Object.entries(result).filter(([, item]) => item !== undefined))
 }
 
 /**
- * Normalize one registry entry. Entries registered before the remote model
- * keep their URL and branch; the local checkout path is no longer stored.
+ * Normalize one registry entry. Remote entries keep their URL and branch; local
+ * git and tarball entries keep an absolute `path` instead. A source is never
+ * guessed from the presence of a path alone, so entries written before the
+ * source field existed still read as remote entries and are not migrated into a
+ * local source behind the user's back.
  * @param {unknown} input - Raw entry.
  * @returns {Record<string, any> | null} Entry, or null when it cannot be used.
  */
@@ -101,16 +112,22 @@ export function normalizeRepo(input) {
   const id = text(input.id)
   const packageName = text(input.packageName)
   if (id === undefined || packageName === undefined) return null
+  const source = typeof input.source === 'string' && SOURCE_VALUES.has(input.source) ? input.source : 'git'
   const repo = {
     id,
     packageName,
     name: text(input.name) ?? packageName,
-    url: text(input.url),
-    branch: text(input.branch) ?? 'main',
+    source,
     buildCommand: typeof input.buildCommand === 'string' ? input.buildCommand.trim() : '',
     addedAt: text(input.addedAt),
     lastCheck: normalizeCheck(input.lastCheck),
     lastInstall: normalizeInstall(input.lastInstall),
+  }
+  if (source === 'git') {
+    repo.url = text(input.url)
+    repo.branch = text(input.branch) ?? 'main'
+  } else {
+    repo.path = text(input.path)
   }
   return Object.fromEntries(Object.entries(repo).filter(([, value]) => value !== undefined))
 }
@@ -138,12 +155,22 @@ export function normalizeRegistry(input) {
 }
 
 /**
+ * The source a registry entry is fetched from. Missing values are remote entries.
+ * @param {{ source?: string } | null | undefined} repo - Entry or partial entry.
+ * @returns {'git' | 'local-git' | 'tgz'} Source id.
+ */
+export function sourceOf(repo) {
+  return repo?.source === 'local-git' || repo?.source === 'tgz' ? repo.source : 'git'
+}
+
+/**
  * Derive the primary display status.
- * @param {{ error?: boolean, missing?: boolean, installed?: boolean, updateAvailable?: boolean, updateKnown?: boolean }} input - Facts.
+ * @param {{ error?: boolean, archiveMissing?: boolean, missing?: boolean, installed?: boolean, updateAvailable?: boolean, updateKnown?: boolean }} input - Facts.
  * @returns {string} Status id.
  */
 export function statusOf(input) {
   if (input.error) return 'error'
+  if (input.archiveMissing) return 'archive-missing'
   if (input.missing) return 'missing'
   if (!input.installed) return 'not-installed'
   if (input.updateKnown === false) return 'update-unknown'

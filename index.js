@@ -25,6 +25,8 @@ export function apply(ctx) {
     list: (operations) => operations.list(),
     register: (operations, body) => operations.register({
       url: body.url,
+      path: body.path,
+      source: body.source,
       branch: body.branch,
       buildCommand: body.buildCommand,
     }),

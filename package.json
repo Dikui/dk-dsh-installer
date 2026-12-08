@@ -1,8 +1,8 @@
 {
   "name": "dk-dsh-installer",
-  "version": "0.0.13",
+  "version": "0.0.15",
   "private": true,
-  "description": "Register remote plugin repositories, build from their branches, and install built tarballs into the current profile.",
+  "description": "Register remote plugin repositories, local git working trees, or existing tarballs, then build and install them into the current profile.",
   "type": "module",
   "license": "UNLICENSED",
   "exports": {

@@ -45,9 +45,9 @@ window.__ModuleLoader__.load({
         batchFailed: 'Failed',
         batchSkipped: 'Skipped',
         addRepo: 'Register a repository',
-        addRepoTitle: 'Register a plugin repository',
-        urlLabel: 'Git URL',
-        urlHint: 'HTTPS or SSH.',
+        addRepoTitle: 'Register a plugin source',
+        urlLabel: 'Git URL or local path',
+        urlHint: 'HTTPS or SSH URL, or an absolute path to a local git repository or .tgz archive.',
         branchLabel: 'Branch',
         buildLabel: 'Build command (optional)',
         buildHint: 'Runs during installation, before npm pack.',
@@ -61,8 +61,9 @@ window.__ModuleLoader__.load({
         scanning: 'Scanning…',
         scanTitle: 'Unregistered plugins',
         scanEmpty: 'No plugins to register.',
-        scanNoCheckout: 'No remote URL. Enter the Git URL manually.',
+        scanNoCheckout: 'No remote URL. Enter the Git URL or a local path manually.',
         scanAddHttps: 'Register with HTTPS',
+        scanRegisterLocal: 'Register local source',
         settings: 'Settings',
         settingsTitle: 'Installer settings',
         archiveRoot: 'Tarball archive directory',
@@ -81,13 +82,21 @@ window.__ModuleLoader__.load({
         statErrors: 'Errors',
         statMissing: 'Not installed',
         emptyTitle: 'No repositories registered',
-        emptyBody: 'Enter a Git URL or scan installed plugins.',
+        emptyBody: 'Enter a Git URL or local path, or scan installed plugins.',
         statusCurrent: 'No remote update found',
         statusUpdateUnknown: 'Update status unknown',
         statusRemoteAhead: 'Remote update',
+        statusLocalAhead: 'Local update',
         statusNotInstalled: 'Not installed',
         statusMissing: 'Clone cache missing',
+        statusArchiveMissing: 'Archive missing',
         statusError: 'Error',
+        source: 'Source',
+        sourceGit: 'Remote',
+        sourceLocalGit: 'Local git',
+        sourceTgz: 'Local archive',
+        path: 'Path',
+        directory: 'Directory',
         branch: 'Branch',
         checked: 'Checked',
         never: 'Never',
@@ -99,8 +108,8 @@ window.__ModuleLoader__.load({
         uninstall: 'Uninstall',
         uninstalling: 'Uninstalling…',
         remove: 'Remove from list',
-        removeTitle: 'Remove this repository from the list?',
-        removeBody: 'This only removes the registry entry. The installed plugin and the clone cache are left alone.',
+        removeTitle: 'Remove this entry from the list?',
+        removeBody: 'This only removes the registry entry. The installed plugin, the clone cache and the archives are left alone.',
         uninstallTitle: 'Uninstall this plugin?',
         uninstallBody: 'The package is removed from the current profile through the plugin manager. The clone cache and tarball archives are kept.',
         error: 'Error',
@@ -110,10 +119,11 @@ window.__ModuleLoader__.load({
         reasonBodyTooLarge: 'The request body is too large.',
         reasonMethodNotAllowed: 'That method is not allowed.',
         reasonNotFound: 'The repository was not found.',
-        reasonMissingPath: 'The clone cache does not exist.',
-        reasonNotDirectory: 'The clone cache path is not a directory.',
-        reasonNotGit: 'The clone cache is not a git repository root.',
-        reasonNoManifest: 'No package.json was found at the repository root.',
+        reasonMissingPath: 'The clone cache or local path does not exist.',
+        reasonNotDirectory: 'The path is not a directory.',
+        reasonNotGit: 'The path is not a git repository root.',
+        reasonNotFile: 'The path is not a file.',
+        reasonNoManifest: 'No package.json was found at the package root.',
         reasonNotBundle: 'The bundle’s patch files could not be validated.',
         reasonDuplicate: 'This package is already registered.',
         reasonNoPluginManager: 'The profile plugin manager service is unavailable. Open this page in a profile that has plugin management enabled.',
@@ -132,6 +142,9 @@ window.__ModuleLoader__.load({
         reasonBranchMissing: 'The remote branch could not be checked out.',
         reasonCloneMismatch: 'The clone cache belongs to a different repository.',
         reasonNoRemoteUrl: 'This entry has no git URL. Register it again with its URL.',
+        reasonNoLocalPath: 'This entry has no local path. Register the directory or archive again.',
+        reasonArchiveMissing: 'The registered archive is missing.',
+        reasonReadFailed: 'The file could not be read.',
         reasonBusy: 'Another installer operation is already running.',
         reasonTimeout: 'The command timed out.',
         reasonOperationError: 'The operation failed.',
@@ -140,10 +153,13 @@ window.__ModuleLoader__.load({
         applicationRestart: 'Restart required',
         applicationOverridden: 'Overridden',
         applicationFailed: 'Failed',
+        dirtyCheck: 'The working tree has uncommitted changes. They will be included in the next install.',
+        dirtyInstall: 'This install includes uncommitted working-tree changes.',
+        archiveMissingNote: 'The registered archive is missing:',
         confirm: 'Confirm',
         close: 'Close',
-        toastRegistered: 'Repository registered.',
-        toastRemoved: 'Repository removed from the list.',
+        toastRegistered: 'Source registered.',
+        toastRemoved: 'Entry removed from the list.',
         toastInstalled: 'Package installed.',
         toastUninstalled: 'Package uninstalled.',
         toastChecked: 'Update check finished.',
@@ -190,15 +206,15 @@ window.__ModuleLoader__.load({
         batchUntracked: '请先单独更新或重新安装一次，此插件才会纳入一键更新。',
         batchRunning: '正在检查并更新符合条件的插件…',
         batchNoEligible: '没有符合批量更新条件的插件。',
-        batchAllCurrent: '符合条件的插件未发现远端更新。',
+        batchAllCurrent: '符合条件的插件未发现更新。',
         batchUpdated: '已更新',
-        batchCurrent: '无远端更新',
+        batchCurrent: '无更新',
         batchFailed: '失败',
         batchSkipped: '已跳过',
         addRepo: '登记仓库',
-        addRepoTitle: '登记插件仓库',
-        urlLabel: 'Git 地址',
-        urlHint: '支持 HTTPS 或 SSH。',
+        addRepoTitle: '登记插件来源',
+        urlLabel: 'Git 地址或本地路径',
+        urlHint: '支持 HTTPS/SSH 地址，或本地 git 仓库、.tgz 归档的绝对路径。',
         branchLabel: '分支',
         buildLabel: '构建命令（可选）',
         buildHint: '登记时不执行；安装时在 npm pack 前执行。',
@@ -212,8 +228,9 @@ window.__ModuleLoader__.load({
         scanning: '扫描中…',
         scanTitle: '待登记插件',
         scanEmpty: '没有待登记的插件。',
-        scanNoCheckout: '无远端地址，请手动填写 Git 地址。',
+        scanNoCheckout: '无远端地址，请手动填写 Git 地址或本地路径。',
         scanAddHttps: '使用 HTTPS 登记',
+        scanRegisterLocal: '以本地目录登记',
         settings: '设置',
         settingsTitle: '安装器设置',
         archiveRoot: '压缩包归档目录',
@@ -232,13 +249,21 @@ window.__ModuleLoader__.load({
         statErrors: '错误',
         statMissing: '未安装',
         emptyTitle: '还没有登记仓库',
-        emptyBody: '输入 Git 地址，或扫描已安装插件。',
+        emptyBody: '输入 Git 地址或本地路径，或扫描已安装插件。',
         statusCurrent: '未发现远端更新',
         statusUpdateUnknown: '更新状态未知',
         statusRemoteAhead: '远端有更新',
+        statusLocalAhead: '本地有更新',
         statusNotInstalled: '未安装',
         statusMissing: '克隆缓存不存在',
+        statusArchiveMissing: '归档缺失',
         statusError: '错误',
+        source: '来源',
+        sourceGit: '远端',
+        sourceLocalGit: '本地 git',
+        sourceTgz: '本地归档',
+        path: '路径',
+        directory: '目录',
         branch: '分支',
         checked: '检查时间',
         never: '从未',
@@ -250,8 +275,8 @@ window.__ModuleLoader__.load({
         uninstall: '卸载',
         uninstalling: '卸载中…',
         remove: '移出列表',
-        removeTitle: '把这个仓库移出列表？',
-        removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除克隆缓存。',
+        removeTitle: '把这条记录移出列表？',
+        removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除克隆缓存和归档。',
         uninstallTitle: '卸载这个插件？',
         uninstallBody: '将通过插件管理器从当前 profile 移除该包。克隆缓存和归档都会保留。',
         error: '错误',
@@ -261,10 +286,11 @@ window.__ModuleLoader__.load({
         reasonBodyTooLarge: '请求体过大。',
         reasonMethodNotAllowed: '不允许该请求方法。',
         reasonNotFound: '没有找到该仓库。',
-        reasonMissingPath: '克隆缓存不存在。',
-        reasonNotDirectory: '克隆缓存路径不是目录。',
-        reasonNotGit: '克隆缓存不是 git 仓库根目录。',
-        reasonNoManifest: '仓库根目录没有 package.json。',
+        reasonMissingPath: '克隆缓存或本地路径不存在。',
+        reasonNotDirectory: '该路径不是目录。',
+        reasonNotGit: '该路径不是 git 仓库根目录。',
+        reasonNotFile: '该路径不是文件。',
+        reasonNoManifest: '包根目录没有 package.json。',
         reasonNotBundle: '插件包的补丁文件校验失败。',
         reasonDuplicate: '这个包已经登记过了。',
         reasonNoPluginManager: '当前 profile 的插件管理服务不可用。请在启用插件管理的 profile 中打开此页面。',
@@ -283,6 +309,9 @@ window.__ModuleLoader__.load({
         reasonBranchMissing: '无法检出远端分支。',
         reasonCloneMismatch: '缓存克隆指向另一个仓库。',
         reasonNoRemoteUrl: '这条记录没有 Git 地址，请用地址重新登记。',
+        reasonNoLocalPath: '这条记录没有本地路径，请重新登记目录或归档。',
+        reasonArchiveMissing: '登记的归档文件不存在。',
+        reasonReadFailed: '无法读取该文件。',
         reasonBusy: '安装器已有其他操作在执行。',
         reasonTimeout: '命令超时。',
         reasonOperationError: '操作失败。',
@@ -291,9 +320,12 @@ window.__ModuleLoader__.load({
         applicationRestart: '需要重启后生效',
         applicationOverridden: '已被覆盖',
         applicationFailed: '失败',
+        dirtyCheck: '工作区有未提交改动，安装时会一并打包。',
+        dirtyInstall: '本次安装包含工作区未提交改动。',
+        archiveMissingNote: '登记的归档已缺失：',
         confirm: '确认',
         close: '关闭',
-        toastRegistered: '仓库已登记。',
+        toastRegistered: '来源已登记。',
         toastRemoved: '已从列表移除。',
         toastInstalled: '安装完成。',
         toastUninstalled: '已卸载。',
@@ -305,8 +337,8 @@ window.__ModuleLoader__.load({
         remote: '远端',
         buildCommand: '构建命令',
         reinstall: '重新安装',
-        update: '更新',
         details: '详情与管理',
+        update: '更新',
         lastRestart: '当时需要重启',
         installedPending: '已安装。完全退出 DeepSeek Harness 再打开即可生效，无需重装。',
         restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
@@ -439,6 +471,7 @@ window.__ModuleLoader__.load({
       'update-unknown': { key: 'statusUpdateUnknown', tone: 'muted' },
       'not-installed': { key: 'statusNotInstalled', tone: 'muted' },
       missing: { key: 'statusMissing', tone: 'warn' },
+      'archive-missing': { key: 'statusArchiveMissing', tone: 'warn' },
       error: { key: 'statusError', tone: 'danger' },
     }
 
@@ -451,6 +484,7 @@ window.__ModuleLoader__.load({
       'missing-path': 'reasonMissingPath',
       'not-directory': 'reasonNotDirectory',
       'not-git': 'reasonNotGit',
+      'not-file': 'reasonNotFile',
       'no-manifest': 'reasonNoManifest',
       'invalid-json': 'reasonNoManifest',
       'not-bundle': 'reasonNotBundle',
@@ -461,168 +495,182 @@ window.__ModuleLoader__.load({
       'build-failed': 'reasonBuildFailed',
       'pack-failed': 'reasonPackFailed',
       'manifest-mismatch': 'reasonManifestMismatch',
-      'fetch-failed': 'reasonFetchFailed',
-      'branch-missing': 'reasonBranchMissing',
-      'clone-mismatch': 'reasonCloneMismatch',
-      'no-remote-url': 'reasonNoRemoteUrl',
       'already-installed': 'reasonAlreadyInstalled',
       'invalid-settings': 'reasonInvalidSettings',
       'profile-missing': 'reasonProfileMissing',
       'git-unavailable': 'reasonGitUnavailable',
       'npm-unavailable': 'reasonNpmUnavailable',
       'clone-failed': 'reasonCloneFailed',
+      'fetch-failed': 'reasonFetchFailed',
+      'branch-missing': 'reasonBranchMissing',
+      'clone-mismatch': 'reasonCloneMismatch',
+      'no-remote-url': 'reasonNoRemoteUrl',
+      'no-local-path': 'reasonNoLocalPath',
+      'archive-missing': 'reasonArchiveMissing',
+      'read-failed': 'reasonReadFailed',
       busy: 'reasonBusy',
-      'installer-check-required': 'installerCheckRequired',
-      'installer-build-approval': 'installerBuildApproval',
       timeout: 'reasonTimeout',
       'operation-error': 'reasonOperationError',
+      unknown: 'reasonUnknown',
     }
 
-    function formatDate(value, tr) {
-      if (typeof value !== 'string' || value.length === 0) return tr('never')
-      const time = Date.parse(value)
-      return Number.isNaN(time) ? value : new Date(time).toLocaleString()
+    function suggestionKey(suggestion) {
+      return suggestion.checkout ?? suggestion.tarball ?? suggestion.url ?? suggestion.packageName
     }
 
-    function shortCommit(value) {
-      return typeof value === 'string' ? value.slice(0, 8) : '—'
+    function localSource(suggestion) {
+      if (typeof suggestion.checkout === 'string' && suggestion.checkout.length > 0) return suggestion.checkout
+      if (typeof suggestion.tarball === 'string' && /\.tgz$/i.test(suggestion.tarball)) return suggestion.tarball
+      return undefined
     }
 
-    function suggestionKey({ packageName, spec }) {
-      return `${packageName}:${spec}`
-    }
-
-    function StatusBadge({ repo, tr }) {
-      const meta = STATUS_META[repo.status] ?? { key: 'statusError', tone: 'danger' }
-      return h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(meta.key))
+    function applicationText(tr, application) {
+      if (application === 'applied') return tr('applicationApplied')
+      if (application === 'restart-required') return tr('applicationRestart')
+      if (application === 'overridden') return tr('applicationOverridden')
+      if (application === 'failed') return tr('applicationFailed')
+      return typeof application === 'string' ? application : undefined
     }
 
     function Field({ label, hint, wide, htmlFor, children }) {
-      return h('div', { className: `dki-field${wide ? ' dki-field-wide' : ''}` },
-        h('label', { htmlFor }, label),
+      return h('div', { className: wide ? 'dki-field dki-field-wide' : 'dki-field' },
+        h('label', htmlFor ? { htmlFor } : null, label),
         children,
-        hint !== undefined ? h('small', null, hint) : null)
+        hint ? h('small', null, hint) : null)
     }
 
-    function ConfirmDialog({ tr, state, onCancel, onConfirm }) {
-      useEffect(() => {
-        const handler = (event) => {
-          if (event.key === 'Escape') onCancel()
-        }
-        window.addEventListener('keydown', handler)
-        return () => window.removeEventListener('keydown', handler)
-      }, [onCancel])
-      return h('div', {
-        className: 'dki-overlay',
-        onMouseDown: (event) => {
-          if (event.target === event.currentTarget) onCancel()
-        },
-      },
-      h('div', { className: 'dki-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': state.title },
-        h('h2', null, state.title),
-        h('p', null, state.body),
-        h('div', { className: 'dki-dialog-actions' },
-          h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onCancel }, tr('cancel')),
-          h('button', {
-            type: 'button',
-            className: `dki-btn${state.danger ? ' dki-btn-danger' : ' dki-btn-primary'}`,
-            onClick: onConfirm,
-          }, state.label))))
-    }
-
-    function RepoCard({
-      repo,
-      tr,
-      reasonText,
-      busy,
-      updatingAll,
-      onInstall,
-      onUninstall,
-      onRemove,
-    }) {
+    function RepoCard({ repo, tr, reasonText, busy, updatingAll, onInstall, onUninstall, onRemove }) {
+      const source = repo.source === 'local-git' || repo.source === 'tgz' ? repo.source : 'git'
+      const sourceKey = source === 'local-git' ? 'sourceLocalGit' : source === 'tgz' ? 'sourceTgz' : 'sourceGit'
+      const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
+      const meta = STATUS_META[status] ?? STATUS_META.error
+      const statusKey = status === 'update-available' && source !== 'git' ? 'statusLocalAhead' : meta.key
       const installed = repo.installed === true
-      const version = installed ? repo.installedVersion : repo.packageVersion
-      const lastInstall = repo.lastInstall
-      const restartPending = repo.restartPending === true
-      const installOutcome = lastInstall?.application === 'restart-required'
-        ? [tr('lastRestart'), lastInstall.restartReason].filter(Boolean).join(' · ')
-        : lastInstall?.application
-      const action = repo.flags?.hasUpdate ? 'update' : installed ? 'reinstall' : 'install'
-      const facts = [
-        ['branch', repo.branch],
-        ['remote', repo.url],
-        ['checkoutRoot', repo.dir],
-        ['commit', repo.commit && shortCommit(repo.commit)],
-        ['lastCheck', formatDate(repo.lastCheck?.at, tr)],
-        ['buildCommand', repo.buildCommand],
-        ['lastInstall', lastInstall && [
-          `v${lastInstall.version}`, formatDate(lastInstall.at, tr),
-          lastInstall.commit && shortCommit(lastInstall.commit), installOutcome,
-        ].filter(Boolean).join(' · ')],
-        ['archive', lastInstall?.archive],
-      ]
+      const hasUpdate = repo.flags?.hasUpdate === true
+      const canInstall = repo.flags?.canInstall !== false
+      const last = repo.lastInstall
+      const lastCheck = repo.lastCheck
+      const version = repo.packageVersion ?? repo.installedVersion
+      const dirty = source === 'local-git' && repo.dirty === true
+      const installedDirty = source === 'local-git' && last?.dirty === true
+      const installLabel = busy ? tr('installing')
+        : hasUpdate ? tr('update')
+          : installed ? tr('reinstall') : tr('install')
+
+      const rows = []
+      const push = (label, value) => {
+        if (value === undefined || value === null || value === '') return
+        rows.push(h('dt', null, label), h('dd', null, String(value)))
+      }
+      push(tr('source'), tr(sourceKey))
+      if (typeof repo.url === 'string' && repo.url.length > 0) push(tr('remote'), repo.url)
+      if (typeof repo.path === 'string' && repo.path.length > 0) push(tr('path'), repo.path)
+      if (typeof repo.branch === 'string' && repo.branch.length > 0 && source === 'git') push(tr('branch'), repo.branch)
+      if (typeof repo.dir === 'string' && repo.dir.length > 0 && source === 'git') push(tr('directory'), repo.dir)
+      if (typeof repo.buildCommand === 'string' && repo.buildCommand.length > 0) push(tr('buildCommand'), repo.buildCommand)
+      push(tr('lastCheck'), lastCheck?.at ?? tr('never'))
+      if (last !== undefined) {
+        const parts = [`v${last.version}`]
+        if (last.application === 'restart-required') {
+          parts.push(tr('lastRestart'))
+          if (typeof last.restartReason === 'string') parts.push(last.restartReason)
+        } else if (typeof last.application === 'string') {
+          const text = applicationText(tr, last.application)
+          if (text !== undefined) parts.push(text)
+        }
+        push(tr('lastInstall'), parts.join(' · '))
+        if (typeof last.commit === 'string') push(tr('commit'), last.commit)
+        if (typeof last.tarball === 'string') push(tr('archive'), last.tarball)
+      }
+
+      const notes = []
+      if (status === 'archive-missing') {
+        notes.push(h('div', { className: 'dki-note dki-note-warn' },
+          `${tr('archiveMissingNote')} ${repo.errorDetail ?? ''}`.trim()))
+      }
+      if (dirty) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('dirtyCheck')))
+      if (installedDirty) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('dirtyInstall')))
+      if (repo.restartPending === true) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('installedPending')))
+      if (typeof lastCheck?.error === 'string' && lastCheck.error.length > 0) {
+        notes.push(h('div', { className: 'dki-note dki-note-error' }, lastCheck.error))
+      } else if (status === 'error' && typeof repo.error === 'string') {
+        notes.push(h('div', { className: 'dki-note dki-note-error' }, reasonText(repo.error, repo.errorDetail)))
+      }
+
       return h('article', { className: 'dki-card' },
         h('div', { className: 'dki-card-head' },
           h('div', { className: 'dki-card-title' },
             h('span', { className: 'dki-package' }, repo.packageName),
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
-            h(StatusBadge, { repo, tr })),
-          h('button', {
-            type: 'button', className: restartPending && action === 'reinstall' ? 'dki-btn' : 'dki-btn dki-btn-primary',
-            disabled: busy || updatingAll || repo.flags?.canInstall !== true,
-            onClick: onInstall,
-          }, tr(busy ? 'working' : action))),
-        installed && repo.batchEligible === false && repo.packageName !== ID && repo.flags?.canInstall === true
-          ? h('div', { className: 'dki-note dki-muted' }, tr('batchUntracked'))
-          : null,
-        restartPending
-          ? h('div', { className: 'dki-note dki-note-warn' }, tr('installedPending'))
-          : null,
-        repo.fetchError !== undefined
-          ? h('div', { className: 'dki-note dki-note-error' }, `${tr('error')}: ${repo.fetchError}`)
-          : null,
-        repo.error !== undefined
-          ? h('div', { className: 'dki-note dki-note-error' },
-            `${tr('error')}: ${reasonText(repo.error)}`,
-            repo.errorDetail !== undefined ? h('div', null, repo.errorDetail) : null)
-          : null,
-        repo.lastCheck?.error !== undefined && repo.fetchError === undefined
-          ? h('div', { className: 'dki-note dki-note-error' }, `${tr('lastCheck')}: ${repo.lastCheck.error}`)
-          : null,
-
+            h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(statusKey)),
+            h('span', { className: 'dki-badge dki-badge-muted' }, tr(sourceKey))),
+          h('div', { className: 'dki-actions' },
+            canInstall
+              ? h('button', {
+                type: 'button',
+                className: hasUpdate ? 'dki-btn dki-btn-primary' : 'dki-btn',
+                disabled: busy === true || updatingAll === true,
+                onClick: onInstall,
+              }, installLabel)
+              : null)),
+        notes,
         h('details', { className: 'dki-details' },
           h('summary', null, tr('details')),
-          h('dl', null, facts.filter(([, value]) => value).map(([key, value]) =>
-            h(React.Fragment, { key }, h('dt', null, tr(key)), h('dd', null, value)))),
+          h('dl', null, rows),
           h('div', { className: 'dki-actions' },
-            installed ? h('button', {
-              type: 'button', className: 'dki-btn dki-btn-danger', disabled: busy || updatingAll, onClick: onUninstall,
-            }, tr('uninstall')) : null,
+            installed
+              ? h('button', {
+                type: 'button',
+                className: 'dki-btn dki-btn-danger',
+                disabled: busy === true || updatingAll === true,
+                onClick: onUninstall,
+              }, busy ? tr('uninstalling') : tr('uninstall'))
+              : null,
             h('button', {
-              type: 'button', className: 'dki-btn', disabled: busy || updatingAll, onClick: onRemove,
+              type: 'button',
+              className: 'dki-btn dki-btn-ghost',
+              disabled: busy === true || updatingAll === true,
+              onClick: onRemove,
             }, tr('remove')))))
     }
 
     function BatchStatus({ result, running, tr, reasonText }) {
       if (running) return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, tr('batchRunning'))
-      if (result === null) return null
-      if (result.error) return h('div', { role: 'status', className: 'dki-notice dki-notice-error' }, result.error)
-      const { updated, failed, current, skipped } = result
-      const restartCount = updated.filter((item) => item.application === 'restart-required').length
-      const counts = [
-        ['batchUpdated', updated.length], ['batchCurrent', current], ['batchFailed', failed.length],
-        ['applicationRestart', restartCount],
-        ['applicationOverridden', updated.filter((item) => item.application === 'overridden').length],
-      ]
-      const summary = updated.length || failed.length
-        ? counts.filter(([, count]) => count > 0).map(([key, count]) => `${tr(key)}: ${count}`).join(' · ')
-        : tr(current > 0 ? 'batchAllCurrent' : 'batchNoEligible')
-      return h('div', { role: 'status', className: `dki-notice dki-notice-${failed.length ? 'error' : 'info'}` },
-        h('div', null, summary),
-        restartCount > 0 ? h('div', null, tr('restartBatchHint')) : null,
-        failed.map(({ packageName, reason, detail }) => h('div', { key: packageName },
-          `${packageName}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)),
-        skipped.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${skipped.join(', ')}`) : null)
+      if (result === null || result === undefined) return null
+      if (typeof result.error === 'string') {
+        return h('div', { role: 'status', className: 'dki-notice dki-notice-error' }, `${tr('batchFailed')}: ${result.error}`)
+      }
+      const updated = Array.isArray(result.updated) ? result.updated : []
+      const skipped = Array.isArray(result.skipped) ? result.skipped : []
+      const failed = Array.isArray(result.failed) ? result.failed : []
+      const restart = updated.filter((item) => item?.application === 'restart-required').length
+      const lines = []
+      if (updated.length === 0 && skipped.length === 0 && failed.length === 0) lines.push(tr('batchAllCurrent'))
+      if (updated.length > 0) lines.push(`${tr('batchUpdated')}: ${updated.length}`)
+      if (restart > 0) {
+        lines.push(`${tr('applicationRestart')}: ${restart}`)
+        lines.push(tr('restartBatchHint'))
+      }
+      if (skipped.length > 0) lines.push(`${tr('batchSkipped')}: ${skipped.join(', ')}`)
+      for (const item of failed) {
+        const label = typeof item?.packageName === 'string' ? item.packageName : String(item?.packageName)
+        lines.push(`${label}: ${reasonText(item?.reason, item?.detail)}`)
+      }
+      return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, lines.join('\n'))
+    }
+
+    function ConfirmDialog({ tr, state, onCancel, onConfirm }) {
+      return h('div', { className: 'dki-overlay' },
+        h('div', { className: 'dki-dialog', role: 'dialog', 'aria-modal': 'true' },
+          h('h2', null, state.title),
+          h('p', null, state.body),
+          h('div', { className: 'dki-dialog-actions' },
+            h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onCancel }, tr('cancel')),
+            h('button', {
+              type: 'button',
+              className: state.danger ? 'dki-btn dki-btn-danger' : 'dki-btn dki-btn-primary',
+              onClick: onConfirm,
+            }, state.label))))
     }
 
     // Render two possible labels in the same grid cell, hiding one, so the button keeps the width of the wider label.
@@ -642,66 +690,63 @@ window.__ModuleLoader__.load({
       const [updatingAll, setUpdatingAll] = useState(false)
       const [updatingInstaller, setUpdatingInstaller] = useState(false)
       const [installerError, setInstallerError] = useState(null)
-      const [batchResult, setBatchResult] = useState(null)
       const [busyId, setBusyId] = useState(null)
       const [registeringKey, setRegisteringKey] = useState(null)
+      const [scanning, setScanning] = useState(false)
+      const [suggestions, setSuggestions] = useState(null)
+      const [batchResult, setBatchResult] = useState(null)
+      const [settingsOpen, setSettingsOpen] = useState(false)
+      const [settingsDraft, setSettingsDraft] = useState(null)
+      const [scanRootsText, setScanRootsText] = useState('')
+      const [savingSettings, setSavingSettings] = useState(false)
       const [formOpen, setFormOpen] = useState(false)
       const [formError, setFormError] = useState(null)
       const [urlValue, setUrlValue] = useState('')
       const [branchValue, setBranchValue] = useState('main')
       const [buildChoice, setBuildChoice] = useState('')
       const [customBuild, setCustomBuild] = useState('')
-      const buildFieldId = React.useId()
-      const [scanning, setScanning] = useState(false)
-      const [suggestions, setSuggestions] = useState(null)
-      const [settingsOpen, setSettingsOpen] = useState(false)
-      const [settingsDraft, setSettingsDraft] = useState(null)
-      const [scanRootsText, setScanRootsText] = useState('')
-      const [savingSettings, setSavingSettings] = useState(false)
       const [confirm, setConfirm] = useState(null)
+      const updatingInstallerRef = useRef(false)
+      const updatingAllRef = useRef(false)
+      const checkingRef = useRef(false)
+      const busyRef = useRef(null)
+      const autoStarted = useRef(false)
+      const lastAutoCheckAt = useRef(0)
+      const buildFieldId = 'dki-build-command'
 
-      const reasonText = useCallback((reason) => {
-        const key = REASON_KEYS[reason]
-        if (key !== undefined) return tr(key)
-        return reason === undefined || reason === null ? tr('reasonUnknown') : `${tr('reasonUnknown')} (${reason})`
+      const reasonText = useCallback((reason, detail) => {
+        const key = typeof reason === 'string' ? REASON_KEYS[reason] : undefined
+        const message = tr(key ?? 'reasonUnknown')
+        return typeof detail === 'string' && detail.length > 0 ? `${message} ${detail}` : message
       }, [tr])
 
-      const post = useCallback(async (name, body) => {
-        let response
-        try {
-          response = await fetch(`${BASE}/${name}`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-dk-dsh-installer': '1',
-            },
-            body: JSON.stringify(body ?? {}),
-          })
-        } catch {
-          throw new Error(tr('requestFailed'))
-        }
-        let payload = null
+      const notify = useCallback((text, tone = 'success') => setNotice({ text, tone }), [])
+
+      const post = useCallback(async (route, body) => {
+        const response = await fetch(`${BASE}/${route}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-dk-dsh-installer': '1' },
+          body: JSON.stringify(body ?? {}),
+        })
+        let payload
         try {
           payload = await response.json()
         } catch {
-          payload = null
+          throw new Error(tr('requestFailed'))
         }
-        if (!response.ok || payload?.ok !== true) {
-          const base = reasonText(payload?.reason)
-          const detail = typeof payload?.detail === 'string' && payload.detail.length > 0 ? payload.detail : ''
-          const error = new Error(detail.length > 0 ? `${base}\n${detail}` : base)
-          error.reason = payload?.reason
-          throw error
+        if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+          throw new Error(reasonText(payload?.reason, payload?.detail))
         }
         return payload
       }, [reasonText, tr])
 
       const load = useCallback(async () => {
-        setLoading(true)
-        setPageError(null)
         try {
-          const result = await post('list')
-          setData(result)
+          const payload = await post('list')
+          setData(payload)
+          setPageError(null)
+          setSettingsDraft((current) => current ?? { ...(payload.settings ?? {}) })
+          setScanRootsText((current) => current.length > 0 ? current : (payload.settings?.scanRoots ?? []).join('\n'))
         } catch (error) {
           setPageError(error instanceof Error ? error.message : String(error))
         } finally {
@@ -709,63 +754,35 @@ window.__ModuleLoader__.load({
         }
       }, [post])
 
-      useEffect(() => {
-        void load()
-      }, [load])
-
-      useEffect(() => {
-        if (data?.settings === undefined || data.settings === null) return
-        setSettingsDraft({ ...data.settings })
-        setScanRootsText(Array.isArray(data.settings.scanRoots) ? data.settings.scanRoots.join('\n') : '')
-      }, [data?.settings])
-
-      useEffect(() => {
-        if (notice?.tone !== 'success') return undefined
-        const timer = setTimeout(() => setNotice(null), 4500)
-        return () => clearTimeout(timer)
-      }, [notice])
-
-      const notify = useCallback((text, tone = 'success') => {
-        setNotice({ text, tone })
-      }, [])
-
       const reloadAfter = useCallback(async () => {
         try {
-          const result = await post('list')
-          setData(result)
-          setPageError(null)
+          setData(await post('list'))
         } catch (error) {
           setPageError(error instanceof Error ? error.message : String(error))
         }
       }, [post])
 
-      const checkingRef = useRef(false)
-      const autoStarted = useRef(false)
-      const lastAutoCheckAt = useRef(0)
-      const busyRef = useRef(null)
-      const updatingAllRef = useRef(false)
-      const updatingInstallerRef = useRef(false)
+      useEffect(() => {
+        void load()
+      }, [load])
 
       const updateInstaller = useCallback(async (commit) => {
-        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
+        if (updatingInstallerRef.current) return
         updatingInstallerRef.current = true
         setUpdatingInstaller(true)
         setInstallerError(null)
+        setNotice(null)
         try {
-          const { installer } = await post('update-installer', { commit })
-          setData((current) => ({ ...current, installer }))
-          if (installer?.lastUpdate?.status === 'applied') await reloadAfter()
-        } catch (error) {
-          // A Host reload can replace the handler before the old response reaches the panel.
-          // Do not retry or claim success; fetch the running version and latest Host state.
-          setInstallerError(error.message)
-          setData((current) => ({ ...current, installer: { version: current?.installer?.version } }))
+          await post('update-installer', { commit })
           await reloadAfter()
+          notify(tr('toastInstalled'))
+        } catch (error) {
+          setInstallerError(error instanceof Error ? error.message : String(error))
         } finally {
           updatingInstallerRef.current = false
           setUpdatingInstaller(false)
         }
-      }, [post, reloadAfter])
+      }, [notify, post, reloadAfter, tr])
 
       const updateAll = useCallback(async () => {
         if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
@@ -884,13 +901,16 @@ window.__ModuleLoader__.load({
 
       const submitForm = useCallback((event) => {
         event.preventDefault()
-        if (urlValue.trim().length === 0) {
+        const address = urlValue.trim()
+        if (address.length === 0) {
           setFormError(tr('urlLabel'))
           return
         }
         const buildCommand = buildChoice === 'custom' ? customBuild.trim() : buildChoice
         if (buildChoice === 'custom' && !buildCommand) return // The native required/pattern checks explain the error.
-        void register({ url: urlValue, branch: branchValue, buildCommand })
+        // The single address field accepts a git URL or an absolute local path.
+        const local = /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(address)
+        void register(local ? { path: address, buildCommand } : { url: address, branch: branchValue, buildCommand })
       }, [branchValue, buildChoice, customBuild, register, tr, urlValue])
 
       const scan = useCallback(async () => {
@@ -1177,7 +1197,7 @@ window.__ModuleLoader__.load({
                     h('input', {
                       className: 'dki-input',
                       value: urlValue,
-                      placeholder: 'https://github.com/owner/plugin.git',
+                      placeholder: 'https://github.com/owner/plugin.git or /absolute/path',
                       onChange: (event) => setUrlValue(event.target.value),
                     })),
                   h(Field, { label: tr('branchLabel'), wide: true },
@@ -1231,21 +1251,32 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: () => setSuggestions(null) }, tr('close'))),
               suggestions.length === 0 ? h('div', { className: 'dki-muted' }, tr('scanEmpty')) : null,
               h('div', { className: 'dki-suggestions' },
-                suggestions.map((suggestion) => h('div', { className: 'dki-suggestion', key: suggestionKey(suggestion) },
-                  h('div', { className: 'dki-suggestion-main' },
-                    h('div', { className: 'dki-suggestion-title' }, suggestion.packageName, suggestion.version ? ` · v${suggestion.version}` : ''),
-                    h('div', { className: 'dki-suggestion-sub' }, suggestion.checkout ?? suggestion.tarball ?? suggestion.spec),
-                    !suggestion.found
-                      ? h('div', { className: 'dki-suggestion-sub' }, tr('scanNoCheckout'))
-                      : null),
-                  suggestion.found === true
-                    ? h('button', {
-                      type: 'button',
-                      className: 'dki-btn dki-btn-primary',
-                      disabled: registeringKey !== null || scanning || mutationsBlocked,
-                      onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, suggestionKey(suggestion)) },
-                    }, registeringKey === suggestionKey(suggestion) ? tr('registering') : tr(/^https:\/\//i.test(suggestion.url) ? 'scanAddHttps' : 'register'))
-                    : null))))
+                suggestions.map((suggestion) => {
+                  const key = suggestionKey(suggestion)
+                  const local = localSource(suggestion)
+                  return h('div', { className: 'dki-suggestion', key },
+                    h('div', { className: 'dki-suggestion-main' },
+                      h('div', { className: 'dki-suggestion-title' }, suggestion.packageName, suggestion.version ? ` · v${suggestion.version}` : ''),
+                      h('div', { className: 'dki-suggestion-sub' }, suggestion.checkout ?? suggestion.tarball ?? suggestion.spec),
+                      !suggestion.found
+                        ? h('div', { className: 'dki-suggestion-sub' }, tr('scanNoCheckout'))
+                        : null),
+                    suggestion.found === true
+                      ? h('button', {
+                        type: 'button',
+                        className: 'dki-btn dki-btn-primary',
+                        disabled: registeringKey !== null || scanning || mutationsBlocked,
+                        onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, key) },
+                      }, registeringKey === key ? tr('registering') : tr(/^https:\/\//i.test(suggestion.url) ? 'scanAddHttps' : 'register'))
+                      : local !== undefined
+                        ? h('button', {
+                          type: 'button',
+                          className: 'dki-btn dki-btn-primary',
+                          disabled: registeringKey !== null || scanning || mutationsBlocked,
+                          onClick: () => { void register({ path: local, buildCommand: '' }, key) },
+                        }, registeringKey === key ? tr('registering') : tr('scanRegisterLocal'))
+                        : null)
+                })))
             : null,
 
           loading

@@ -6,8 +6,8 @@ import React from 'react'
 import { act, create } from 'react-test-renderer'
 
 // Exercise the real panel via its public slot, substituting the host services and HTTP API.
-async function renderPanel(t, repos = [], settings = {}) {
-  const suggestions = ['alpha', 'beta'].map((packageName) => ({
+async function renderPanel(t, repos = [], settings = {}, suggestionOverride) {
+  const suggestions = suggestionOverride ?? ['alpha', 'beta'].map((packageName) => ({
     packageName, spec: `file:${packageName}`, found: true, url: `https://example.com/${packageName}.git`,
   }))
   const requests = []
@@ -66,6 +66,47 @@ function visibleText(node) {
     ? node.children.filter((child) => child.type === 'summary') : node.children
   return (children ?? []).map(visibleText).filter(Boolean).join(' ')
 }
+
+test('a suggestion without a remote URL registers its local checkout or archive', async (t) => {
+  const suggestion = {
+    packageName: 'local-plugin', spec: 'file:/tmp/local-plugin', found: false,
+    checkout: '/tmp/local-plugin', url: undefined,
+  }
+  const { button, rows, rowButton, requests } = await renderPanel(t, [], {}, [suggestion])
+  await act(async () => button('Register a repository').props.onClick())
+  await act(async () => button('Scan installed plugins').props.onClick())
+  assert.equal(rows().length, 1)
+  const action = rowButton(0)
+  assert.equal(visibleText(action), 'Register local source')
+  await act(async () => action.props.onClick())
+  assert.equal(requests[0].route, 'register')
+  assert.deepEqual({ path: requests[0].path, buildCommand: requests[0].buildCommand }, { path: '/tmp/local-plugin', buildCommand: '' })
+  await act(async () => requests[0].respond({ ok: true, repo: { packageName: 'local-plugin' } }))
+
+  // A .tgz found by the scan takes the same local registration path.
+  const archive = { packageName: 'tgz-plugin', spec: 'file:/tmp/tgz-plugin.tgz', found: false, tarball: '/tmp/tgz-plugin.tgz' }
+  const second = await renderPanel(t, [], {}, [archive])
+  await act(async () => second.button('Register a repository').props.onClick())
+  await act(async () => second.button('Scan installed plugins').props.onClick())
+  assert.equal(visibleText(second.rowButton(0)), 'Register local source')
+  await act(async () => second.rowButton(0).props.onClick())
+  assert.equal(second.requests[0].path, '/tmp/tgz-plugin.tgz')
+  await act(async () => second.requests[0].respond({ ok: true, repo: { packageName: 'tgz-plugin' } }))
+})
+
+test('local cards state the source and uncommitted changes', async (t) => {
+  const repo = {
+    id: 'local', packageName: 'local-plugin', source: 'local-git', path: '/tmp/local-plugin',
+    packageVersion: '0.1.0', installedVersion: '0.1.0', installed: true, status: 'current', dirty: true,
+    flags: { canInstall: true },
+    lastInstall: { at: '2026-01-02T03:04:05.000Z', version: '0.1.0', commit: 'a'.repeat(40), dirty: true },
+  }
+  const { view } = await renderPanel(t, [repo])
+  const card = visibleText(view.root.findByType('article'))
+  assert.ok(card.includes('Local git'), card)
+  assert.ok(card.includes('The working tree has uncommitted changes'), card)
+  assert.ok(card.includes('This install includes uncommitted working-tree changes'), card)
+})
 
 test('repository details stay available without crowding the update action', async (t) => {
   const repo = {
