@@ -14,6 +14,8 @@
   "updateAll": "Update all",
   "updatingAll": "Updating…",
   "installerVersion": "Installer",
+  "checkInstaller": "Check for Installer updates",
+  "checkingInstaller": "Checking Installer…",
   "updateInstaller": "Update Installer",
   "installerInstalling": "Updating Installer…",
   "installerAvailable": "Installer update available:",

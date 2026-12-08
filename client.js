@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
         updateAll: 'Update all',
         updatingAll: 'Updating…',
         installerVersion: 'Installer',
+        checkInstaller: 'Check for Installer updates',
+        checkingInstaller: 'Checking Installer…',
         updateInstaller: 'Update Installer',
         installerInstalling: 'Updating Installer…',
         installerAvailable: 'Installer update available:',
@@ -170,6 +172,8 @@ window.__ModuleLoader__.load({
         updateAll: '一键更新',
         updatingAll: '更新中…',
         installerVersion: '安装器',
+        checkInstaller: '检查安装器更新',
+        checkingInstaller: '正在检查安装器…',
         updateInstaller: '更新安装器',
         installerInstalling: '正在更新安装器…',
         installerAvailable: '安装器可更新至：',
@@ -634,6 +638,7 @@ window.__ModuleLoader__.load({
       const [pageError, setPageError] = useState(null)
       const [notice, setNotice] = useState(null)
       const [checking, setChecking] = useState(false)
+      const [checkingInstaller, setCheckingInstaller] = useState(false)
       const [updatingAll, setUpdatingAll] = useState(false)
       const [updatingInstaller, setUpdatingInstaller] = useState(false)
       const [installerError, setInstallerError] = useState(null)
@@ -778,35 +783,56 @@ window.__ModuleLoader__.load({
         }
       }, [post, reloadAfter])
 
-      const runCheck = useCallback(async (silent) => {
+      const repos = Array.isArray(data?.repos) ? data.repos : []
+      const hasRegisteredRepos = repos.some((repo) => repo.packageName !== 'dk-dsh-installer')
+      const runCheck = useCallback(async (scope) => {
         if (updatingInstallerRef.current || checkingRef.current || updatingAllRef.current || busyRef.current !== null) return
+        const automatic = scope === 'automatic'
+        const checkRepos = scope === 'repos' || (automatic && hasRegisteredRepos)
+        const checkSelf = scope !== 'repos'
         checkingRef.current = true
-        lastAutoCheckAt.current = Date.now()
-        setChecking(true)
-        setInstallerError(null)
-        if (!silent) setNotice(null)
+        if (automatic) {
+          autoStarted.current = true
+          lastAutoCheckAt.current = Date.now()
+        }
+        setChecking(checkRepos)
+        setCheckingInstaller(checkSelf)
+        if (checkSelf) setInstallerError(null)
+        if (scope === 'repos') setNotice(null)
+
         try {
-          await post('check')
-          if (!silent) notify(tr('toastChecked'))
-        } catch (error) {
-          notify(error instanceof Error ? error.message : String(error), 'error')
+          await Promise.all([
+            checkRepos && post('check').then(({ repos: checked }) => {
+              const byId = new Map(checked.map((repo) => [repo.id, repo]))
+              setData((current) => ({
+                ...current, repos: (current?.repos ?? []).map((repo) => byId.get(repo.id) ?? repo),
+              }))
+              if (!automatic) notify(tr('toastChecked'))
+            }).catch((error) => notify(error.message, 'error')),
+            checkSelf && post('check-installer').then(({ installer }) => {
+              setData((current) => ({ ...current, installer }))
+            }).catch((error) => setData((current) => ({
+              ...current,
+              installer: {
+                version: current?.installer?.version,
+                lastUpdate: current?.installer?.lastUpdate,
+                status: 'check-error', detail: error.message,
+              },
+            }))),
+          ])
         } finally {
-          // Keep independently completed Installer checks visible even if the repo check failed.
-          await reloadAfter()
           checkingRef.current = false
           setChecking(false)
+          setCheckingInstaller(false)
         }
-      }, [notify, post, reloadAfter, tr])
-
-      const checkAll = useCallback(() => runCheck(false), [runCheck])
+      }, [hasRegisteredRepos, notify, post, tr])
 
       const autoCheckMinutes = Number(data?.settings?.autoCheckMinutes) || 0
 
       useEffect(() => {
         if (autoStarted.current || autoCheckMinutes <= 0
           || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return
-        autoStarted.current = true
-        void runCheck(true)
+        void runCheck('automatic')
       }, [autoCheckMinutes, runCheck])
 
       useEffect(() => {
@@ -817,8 +843,7 @@ window.__ModuleLoader__.load({
           && (!autoStarted.current || Date.now() - lastAutoCheckAt.current >= intervalMs)
         const tick = () => {
           if (!due()) return
-          autoStarted.current = true
-          void runCheck(true)
+          void runCheck('automatic')
         }
         const timer = setInterval(tick, intervalMs)
         document.addEventListener('visibilitychange', tick)
@@ -971,7 +996,6 @@ window.__ModuleLoader__.load({
         })
       }, [remove, tr])
 
-      const repos = Array.isArray(data?.repos) ? data.repos : []
       busyRef.current = busyId ?? registeringKey ?? (savingSettings ? 'settings' : null)
       const installer = data?.installer
       const candidate = installer?.candidate
@@ -988,6 +1012,7 @@ window.__ModuleLoader__.load({
                 : installer?.status === 'current' && !lastUpdate ? tr('installerCurrent') : null,
       ].filter(Boolean).join('\n')
       const mutationsBlocked = updatingAll || updatingInstaller
+      const updateActionsDisabled = loading || checking || checkingInstaller || mutationsBlocked || busyRef.current !== null
       const hasBatchCandidates = repos.some((repo) => repo.batchEligible === true)
       const updates = repos.filter((repo) => repo.flags?.hasUpdate === true).length
       const errors = repos.filter((repo) => repo.status === 'error').length
@@ -998,7 +1023,6 @@ window.__ModuleLoader__.load({
         h('header', { className: 'dki-header' },
           h('div', { className: 'dki-heading' },
             h('h1', null, tr('title')),
-            installer?.version ? h('span', { className: 'dki-version' }, `${tr('installerVersion')} v${installer.version}`) : null,
             profileName ? h('span', { className: 'dki-version', title: data.profile.dir }, `Profile: ${profileName}`) : null),
           h('div', { className: 'dki-header-actions' },
             h('button', {
@@ -1011,8 +1035,8 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'dki-btn',
-                disabled: loading || checking || mutationsBlocked || busyRef.current !== null,
-                onClick: () => { void checkAll() },
+                disabled: updateActionsDisabled || !hasRegisteredRepos,
+                onClick: () => { void runCheck('repos') },
               }, h(StableLabel, {
                 current: checking ? tr('checking') : tr('checkAll'),
                 alternate: checking ? tr('checkAll') : tr('checking'),
@@ -1020,18 +1044,12 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'dki-btn',
-                disabled: loading || checking || mutationsBlocked || busyRef.current !== null || confirm !== null || !hasBatchCandidates,
+                disabled: updateActionsDisabled || confirm !== null || !hasBatchCandidates,
                 onClick: () => { void updateAll() },
               }, h(StableLabel, {
                 current: updatingAll ? tr('updatingAll') : tr('updateAll'),
                 alternate: updatingAll ? tr('updateAll') : tr('updatingAll'),
               }))),
-            candidate && !updatingInstaller ? h('button', {
-              type: 'button',
-              className: 'dki-btn',
-              disabled: loading || checking || mutationsBlocked || busyRef.current !== null || confirm !== null,
-              onClick: () => { void updateInstaller(candidate.commit) },
-            }, tr('updateInstaller')) : null,
             h('button', {
               type: 'button',
               className: 'dki-btn',
@@ -1045,6 +1063,23 @@ window.__ModuleLoader__.load({
             }, tr('addRepo'))),
           h('div', { className: 'dki-header-meta' },
             h('div', { className: 'dki-muted dki-update-hint' }, tr('batchHint')),
+            h('div', { className: 'dki-update-actions' },
+              installer?.version ? h('span', { className: 'dki-version' }, `${tr('installerVersion')} v${installer.version}`) : null,
+              h('button', {
+                type: 'button',
+                className: 'dki-btn',
+                disabled: updateActionsDisabled,
+                onClick: () => { void runCheck('installer') },
+              }, h(StableLabel, {
+                current: checkingInstaller ? tr('checkingInstaller') : tr('checkInstaller'),
+                alternate: checkingInstaller ? tr('checkInstaller') : tr('checkingInstaller'),
+              })),
+              candidate && !updatingInstaller ? h('button', {
+                type: 'button',
+                className: 'dki-btn',
+                disabled: updateActionsDisabled || confirm !== null,
+                onClick: () => { void updateInstaller(candidate.commit) },
+              }, tr('updateInstaller')) : null),
             // Keep this row mounted so the header height does not change when the first status arrives.
             h('div', {
               className: 'dki-muted dki-update-hint dki-installer-status',

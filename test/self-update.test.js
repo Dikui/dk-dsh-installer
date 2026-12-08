@@ -51,7 +51,7 @@ async function fixture(t, { repos = [] } = {}) {
 // Small spec: a check only offers the pinned version; only the independent action installs it.
 test('only an explicit Installer update installs the version checked at the official full commit', async (t) => {
   const { operations, requests, calls } = await fixture(t)
-  const { installer } = await operations.checkAll()
+  const { installer } = await operations.checkInstaller()
   assert.deepEqual(installer, { version: runningVersion, status: 'update-available', candidate: { version: '90.0.0', commit } })
   assert.deepEqual(requests, [refUrl, manifestUrl(commit)])
   assert.deepEqual(calls, [])
@@ -68,19 +68,19 @@ test('only an explicit Installer update installs the version checked at the offi
 // Small spec: a successful staged install does not stop checks or reoffer its version.
 test('checking again after a staged install preserves restart status but still checks upstream', async (t) => {
   const { operations, requests, calls, upstream } = await fixture(t)
-  await operations.checkAll()
+  await operations.checkInstaller()
   await operations.updateInstaller(commit)
-  assert.equal((await operations.checkAll()).installer.lastUpdate.status, 'restart-required')
+  assert.equal((await operations.checkInstaller()).installer.lastUpdate.status, 'restart-required')
   assert.deepEqual(requests, [refUrl, manifestUrl(commit), refUrl, manifestUrl(commit)])
   upstream.commit = 'malformed'
-  const afterFailure = (await operations.checkAll()).installer
+  const afterFailure = (await operations.checkInstaller()).installer
   assert.equal(afterFailure.status, 'check-error')
   assert.equal(afterFailure.lastUpdate.status, 'restart-required')
   await assert.rejects(operations.updateInstaller(commit), { code: 'installer-check-required' })
   assert.equal(calls.length, 1)
   upstream.commit = '2'.repeat(40)
   upstream.manifest.version = '91.0.0'
-  assert.deepEqual((await operations.checkAll()).installer.candidate, { commit: upstream.commit, version: '91.0.0' })
+  assert.deepEqual((await operations.checkInstaller()).installer.candidate, { commit: upstream.commit, version: '91.0.0' })
 })
 
 // Small spec: an old panel's update can outlive a Host reload; neither handler mutates meanwhile.
@@ -93,13 +93,14 @@ test('a pending self-update excludes repeated requests and normal mutations acro
     await release.promise
     return { application: 'applied' }
   }
-  await operations.checkAll()
+  await operations.checkInstaller()
   const update = operations.updateInstaller(commit)
   try {
     await Promise.race([entered.promise, update])
     await assert.rejects(operations.updateInstaller(commit), { code: 'busy' })
     const reloaded = create()
     await assert.rejects(reloaded.checkAll(), { code: 'busy' })
+    await assert.rejects(reloaded.checkInstaller(), { code: 'busy' })
     await assert.rejects(reloaded.updateAll(), { code: 'busy' })
     await assert.rejects(reloaded.remove('repo'), { code: 'busy' })
   } finally {
@@ -112,15 +113,15 @@ test('a pending self-update excludes repeated requests and normal mutations acro
 // Small spec: candidates are invalidated by a completed check and checked against saved state on click.
 test('an outdated click cannot install a stale commit or replace the same or a newer saved Installer', async (t) => {
   const { operations, profile, upstream, calls } = await fixture(t)
-  await operations.checkAll()
+  await operations.checkInstaller()
   upstream.commit = '2'.repeat(40)
-  await operations.checkAll()
+  await operations.checkInstaller()
   await assert.rejects(operations.updateInstaller(commit), { code: 'installer-check-required' })
   const dir = join(profile, 'node_modules', name)
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'package.json'), JSON.stringify(manifest('91.0.0')))
   await assert.rejects(operations.updateInstaller(upstream.commit), { code: 'installer-check-required' })
-  assert.equal((await operations.checkAll()).installer.status, 'current')
+  assert.equal((await operations.checkInstaller()).installer.status, 'current')
   assert.deepEqual(calls, [])
 })
 
@@ -129,19 +130,30 @@ test('the self check suppresses equal and older versions and rejects malformed o
   const { operations, requests, calls, upstream } = await fixture(t)
   for (const version of [runningVersion, `${runningVersion}+different-build`, '0.0.0']) {
     upstream.manifest.version = version
-    assert.equal((await operations.checkAll()).installer.status, 'current', version)
+    assert.equal((await operations.checkInstaller()).installer.status, 'current', version)
   }
   upstream.manifest.version = '90.0.0-01'
-  assert.equal((await operations.checkAll()).installer.status, 'check-error')
+  assert.equal((await operations.checkInstaller()).installer.status, 'check-error')
   upstream.manifest = { ...manifest('90.0.0'), name: 'unrelated' }
-  assert.equal((await operations.checkAll()).installer.status, 'check-error')
+  assert.equal((await operations.checkInstaller()).installer.status, 'check-error')
   upstream.manifest = { name, version: '90.0.0' }
-  assert.equal((await operations.checkAll()).installer.status, 'check-error')
+  assert.equal((await operations.checkInstaller()).installer.status, 'check-error')
   upstream.commit = 'main'
-  await operations.checkAll()
+  await operations.checkInstaller()
   assert.equal(requests.at(-1), refUrl)
   await assert.rejects(operations.updateInstaller(commit), { code: 'installer-check-required' })
   assert.deepEqual(calls, [])
+})
+
+// Small spec: ordinary repository checks never touch Installer, including a legacy registration.
+test('checking registered repositories does not check the Installer', async (t) => {
+  const entry = { id: 'legacy-installer', packageName: name }
+  const { operations, requests } = await fixture(t, { repos: [entry] })
+  const before = (await operations.list()).installer
+  assert.deepEqual((await operations.checkAll()).repos, [])
+  assert.deepEqual(requests, [])
+  assert.deepEqual((await operations.list()).installer, before)
+  assert.equal((await operations.checkInstaller()).installer.status, 'update-available')
 })
 
 // Small spec: batch update must neither install Installer nor change its check state or use its transport.
@@ -160,14 +172,42 @@ test('the Installer retains a saved-but-not-enabled result after another check',
   manager.installBundle = async () => ({
     stage: 'enable', version: '90.0.0', application: 'failed', error: { diagnostic: 'enable failed' },
   })
-  await operations.checkAll()
+  await operations.checkInstaller()
   await assert.rejects(operations.updateInstaller(commit), { code: 'install-failed', detail: 'enable failed' })
-  const { installer } = await operations.checkAll()
+  const { installer } = await operations.checkInstaller()
   assert.equal(installer.candidate, undefined)
   assert.equal(installer.lastUpdate.status, 'enable-failed')
 })
 
-// Small spec: the new action has the same origin and JSON guards as other Host mutations.
+// Small spec: checking through the Host requires the same-origin JSON envelope and never installs.
+test('the dedicated Installer check route reports the official candidate', async (t) => {
+  await tempProfile(t)
+  const routes = new Map()
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === refUrl) return Response.json(ref(commit))
+    assert.equal(url, manifestUrl(commit))
+    return Response.json(manifest('90.0.0'))
+  })
+  apply({
+    effect: (fn) => fn(),
+    connection: { fetch: { register: (route) => routes.set(route.path, route) } },
+    get: () => ({ installBundle: (...args) => calls.push(args) }),
+  })
+  const path = `${ROUTE_BASE}/check-installer`
+  const url = `http://localhost:44556${path}`
+  const headers = { 'content-type': 'application/json', 'x-dk-dsh-installer': '1', origin: new URL(url).origin }
+  const request = (origin) => new Request(url, { method: 'POST', headers: { ...headers, origin }, body: '{}' })
+  const fetchRoute = routes.get(path).fetch
+  const forbidden = await fetchRoute(request('https://other.example'))
+  assert.equal(forbidden.status, 403)
+  const response = await fetchRoute(request(headers.origin))
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json()).installer.candidate, { commit, version: '90.0.0' })
+  assert.deepEqual(calls, [])
+})
+
+// Small spec: the update action has the same origin and JSON guards as other Host mutations.
 test('the Installer update route rejects unauthorized or invalid requests before installation', async (t) => {
   const calls = []
   const routes = new Map()

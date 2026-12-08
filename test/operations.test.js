@@ -419,7 +419,7 @@ test('installs only the remote branch and reports updates', async (t) => {
   git(repo, 'commit', '-q', '-m', 'bump')
 
   const checked = await operations.checkAll()
-  assert.equal(checked.installer.status, 'check-error')
+  assert.equal((await operations.list()).installer.status, 'unchecked')
   assert.equal(checked.repos[0].status, 'update-available')
   assert.equal(checked.repos[0].flags.hasUpdate, true)
   assert.equal(checked.repos[0].lastCheck.hasUpdate, true)

@@ -14,6 +14,8 @@
   "updateAll": "一键更新",
   "updatingAll": "更新中…",
   "installerVersion": "安装器",
+  "checkInstaller": "检查安装器更新",
+  "checkingInstaller": "正在检查安装器…",
   "updateInstaller": "更新安装器",
   "installerInstalling": "正在更新安装器…",
   "installerAvailable": "安装器可更新至：",

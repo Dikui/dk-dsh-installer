@@ -346,7 +346,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
   const profileDir = resolve(profileDirectory(ctx))
   let installer = { version: INSTALLER_VERSION, status: 'unchecked' }
   let lastInstall
-  let checkingInstaller = false
+  let checkingRepos = false
 
   const lock = (exclusive, run) => async (...args) => {
     const state = operationLocks.get(profileDir) ?? { active: 0, exclusive: false }
@@ -383,18 +383,22 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       .map((installed) => compareVersions(version, installed)).every((order) => order > 0)
   }
 
-  const checkInstaller = async () => {
+  const checkInstaller = mutation(async () => {
+    if (installer.status === 'checking') throw new OperationError('busy')
     setInstaller('checking')
     try {
       const { commit, manifest } = await readUpstreamInstaller(fetchInstaller)
       bundlePatchFiles(manifest)
-      return await newerThanInstalled(manifest.version)
-        ? setInstaller('update-available', { candidate: { version: manifest.version, commit } })
-        : setInstaller('current')
+      if (await newerThanInstalled(manifest.version)) {
+        setInstaller('update-available', { candidate: { version: manifest.version, commit } })
+      } else {
+        setInstaller('current')
+      }
     } catch (error) {
-      return setInstaller('check-error', { detail: String(error?.detail ?? error?.message ?? error).slice(-1000) })
+      setInstaller('check-error', { detail: String(error?.detail ?? error?.message ?? error).slice(-1000) })
     }
-  }
+    return { installer }
+  })
 
   const updateInstaller = exclusiveMutation(async (commit) => {
     if (!isFullCommit(commit)) throw new OperationError('invalid-request', 'a full commit is required')
@@ -459,7 +463,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     },
 
     async checkAll() {
-      const entries = store.repos()
+      const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
       if (entries.length > 0) await requireGit(store.settings().gitTimeoutMs)
       const repos = []
       for (const current of entries) {
@@ -824,17 +828,15 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
   return {
     ...operations,
     checkAll: mutation(async () => {
-      if (checkingInstaller) throw new OperationError('busy')
-      checkingInstaller = true
+      if (checkingRepos) throw new OperationError('busy')
+      checkingRepos = true
       try {
-        // Keep the check under the mutation lock until both paths have settled, even on errors.
-        const [reposResult, installerResult] = await Promise.allSettled([operations.checkAll(), checkInstaller()])
-        if (reposResult.status === 'rejected') throw reposResult.reason
-        return { ...reposResult.value, installer: installerResult.value }
+        return await operations.checkAll()
       } finally {
-        checkingInstaller = false
+        checkingRepos = false
       }
     }),
+    checkInstaller,
     updateInstaller,
     register: mutation(operations.register),
     remove: mutation(operations.remove),

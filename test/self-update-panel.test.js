@@ -56,13 +56,15 @@ test('the empty Dev plugins page can check and explicitly update the Installer',
   const { button, headerText, requests } = await renderPanel(t)
   assert.match(headerText(), /Installer v1\.2\.3/)
   assert.equal(button('Update Installer'), undefined)
-  assert.equal(button('Check for updates').props.disabled, false)
-  await act(async () => button('Check for updates').props.onClick())
+  assert.equal(button('Check for updates').props.disabled, true)
+  assert.equal(button('Check for Installer updates').props.disabled, false)
+  await act(async () => button('Check for Installer updates').props.onClick())
+  assert.deepEqual(requests.map(({ route }) => route), ['check-installer'])
   await act(async () => requests[0].respond({ ok: true, installer: {
     version: '1.2.3', status: 'update-available', candidate: { commit, version: '1.2.4' },
   } }))
   assert.match(headerText(), /1\.2\.4/)
-  assert.deepEqual(requests.map(({ route }) => route), ['check'])
+  assert.deepEqual(requests.map(({ route }) => route), ['check-installer'])
   await act(async () => button('Update Installer').props.onClick())
   assert.equal(requests[1].route, 'update-installer')
   assert.deepEqual(requests[1].body, { commit })
@@ -75,27 +77,44 @@ test('the empty Dev plugins page can check and explicitly update the Installer',
   assert.equal(button('Update Installer'), undefined)
 })
 
+// Small spec: the ordinary manual check only refreshes registered repositories.
+test('the registered plugin check does not check the Installer', async (t) => {
+  const { button, headerText, requests } = await renderPanel(t, {
+    repos: [{ id: 'demo', packageName: 'demo-plugin' }],
+  })
+  await act(async () => button('Check for updates').props.onClick())
+  await act(async () => requests[0].respond({ ok: true, repos: [{ id: 'demo', packageName: 'demo-plugin' }] }))
+  assert.deepEqual(requests.map(({ route }) => route), ['check'])
+  assert.doesNotMatch(headerText(), /No newer Installer version/)
+})
+
 // Small spec: a repo batch neither uses the self-update route nor delays automatic checks.
 test('Update all does not reset the Installer automatic check clock', async (t) => {
   const { button, requests, elapse } = await renderPanel(t, {
     autoCheckMinutes: 1,
     repos: [{ id: 'demo', packageName: 'demo-plugin', installed: true, batchEligible: true }],
   })
-  assert.deepEqual(requests.map(({ route }) => route), ['check'])
-  await act(async () => requests[0].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } }))
+  const repoResults = [{ id: 'demo', packageName: 'demo-plugin', installed: true, batchEligible: true }]
+  assert.deepEqual(requests.map(({ route }) => route), ['check', 'check-installer'])
+  await act(async () => requests[0].respond({ ok: true, repos: repoResults }))
+  await act(async () => requests[1].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } }))
   await act(async () => elapse(59_000))
   await act(async () => button('Update all').props.onClick())
-  assert.equal(requests[1].route, 'update-all')
-  await act(async () => requests[1].respond({ ok: true, updated: [], current: 1, skipped: [], failed: [] }))
+  assert.equal(requests[2].route, 'update-all')
+  await act(async () => requests[2].respond({ ok: true, updated: [], current: 1, skipped: [], failed: [] }))
   await act(async () => elapse(1_000))
-  assert.deepEqual(requests.map(({ route }) => route), ['check', 'update-all', 'check'])
-  await act(async () => requests[2].respond({ ok: true }))
+  assert.deepEqual(requests.map(({ route }) => route), ['check', 'check-installer', 'update-all', 'check', 'check-installer'])
+  await act(async () => {
+    requests[3].respond({ ok: true, repos: repoResults })
+    requests[4].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } })
+  })
 })
 
 // Small spec: empty-registry auto checks work, and self-check failures stay visible in Chinese.
 test('a Chinese Dev plugins panel checks Installer automatically with zero repositories', async (t) => {
   const { button, headerText, requests } = await renderPanel(t, { locale: 'zh', autoCheckMinutes: 1 })
-  assert.deepEqual(requests.map(({ route }) => route), ['check'])
+  assert.deepEqual(requests.map(({ route }) => route), ['check-installer'])
+  assert.ok(button('正在检查安装器…'))
   await act(async () => requests[0].respond({ ok: true, installer: {
     version: '1.2.3', status: 'check-error', detail: 'GitHub returned HTTP 503',
   } }))
@@ -118,18 +137,19 @@ test('the Dev plugins header keeps its status line and button widths across a ch
   // The status row exists before the first check, so the header cannot gain a line later.
   assert.deepEqual(meta().children.map((child) => child.props.className), [
     'dki-muted dki-update-hint',
+    'dki-update-actions',
     'dki-muted dki-update-hint dki-installer-status',
   ])
   assert.equal(statusLine().props.role, undefined)
   assert.equal(text(statusLine()), '')
   // Both labels live in the button, so its width is the wider label in every state.
-  assert.deepEqual(labels(button('Check for updates')), ['Check for updates', 'Checking…'])
+  assert.deepEqual(labels(button('Check for Installer updates')), ['Check for Installer updates', 'Checking Installer…'])
 
-  await act(async () => button('Check for updates').props.onClick())
-  assert.deepEqual(labels(button('Checking…')), ['Checking…', 'Check for updates'])
+  await act(async () => button('Check for Installer updates').props.onClick())
+  assert.deepEqual(labels(button('Checking Installer…')), ['Checking Installer…', 'Check for Installer updates'])
 
   await act(async () => requests[0].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } }))
-  assert.deepEqual(labels(button('Check for updates')), ['Check for updates', 'Checking…'])
+  assert.deepEqual(labels(button('Check for Installer updates')), ['Check for Installer updates', 'Checking Installer…'])
   assert.match(text(statusLine()), /No newer Installer version/)
   assert.equal(statusLine().props.role, 'status')
 })
