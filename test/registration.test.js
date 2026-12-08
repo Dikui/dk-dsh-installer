@@ -6,7 +6,7 @@ import React from 'react'
 import { act, create } from 'react-test-renderer'
 
 // Exercise the real panel via its public slot, substituting the host services and HTTP API.
-async function renderPanel(t, repos = []) {
+async function renderPanel(t, repos = [], settings = {}) {
   const suggestions = ['alpha', 'beta'].map((packageName) => ({
     packageName, spec: `file:${packageName}`, found: true, url: `https://example.com/${packageName}.git`,
   }))
@@ -19,11 +19,11 @@ async function renderPanel(t, repos = []) {
   }
   const fetch = async (url, options) => {
     switch (url.split('/').pop()) {
-      case 'list': return Response.json({ ok: true, repos, settings: {} })
+      case 'list': return Response.json({ ok: true, repos, settings })
       case 'scan': return Response.json({ ok: true, suggestions })
       case 'register': {
         const { promise, resolve } = Promise.withResolvers()
-        requests.push({ url: JSON.parse(options.body).url, respond: (body) => resolve(Response.json(body)) })
+        requests.push({ ...JSON.parse(options.body), respond: (body) => resolve(Response.json(body)) })
         return promise
       }
       default: throw new Error(`Unexpected route: ${url}`)
@@ -109,13 +109,49 @@ test('registration feedback stays with the selected scan result', async (t) => {
   assert.equal(urlInput().props.value, 'draft')
 })
 
+// Small regression: manual registration used to offer only a free-text command.
+for (const [label, expected] of [
+  ['Use default: npm run bundle', ''],
+  ['npm run build', 'npm run build'],
+  ['pnpm build', 'pnpm build'],
+  ['yarn build', 'yarn build'],
+  ['Custom command', 'npm run compile'],
+]) {
+  test(`manual registration submits the selected build option: ${label}`, async (t) => {
+    const { view, requests, button, urlInput } = await renderPanel(t, [], { defaultBuildCommand: 'npm run bundle' })
+    await act(async () => button('Register a repository').props.onClick())
+    const form = view.root.findByType('form')
+    const select = form.findByType('select')
+    const option = (text) => select.findAllByType('option').find((item) => item.children.join('') === text)
+    const change = (control, value) => act(async () => control.props.onChange({ target: { value } }))
+    await change(urlInput(), 'https://example.com/demo.git')
+    await change(select, option('Custom command').props.value)
+    const customLabel = form.findAllByType('label').find((item) => item.children.includes('Custom command'))
+    const custom = form.findByProps({ id: customLabel.props.htmlFor })
+    if (label === 'Custom command') {
+      await change(custom, '   ')
+      await act(async () => form.props.onSubmit({ preventDefault() {} }))
+      assert.equal(requests.length, 0, 'a blank custom command must not silently use the default')
+    }
+    await change(custom, 'npm run compile')
+    await change(select, option(label).props.value)
+    await act(async () => form.props.onSubmit({ preventDefault() {} }))
+    assert.deepEqual(requests.map((r) => r.buildCommand), [expected])
+    await act(async () => requests[0].respond({ ok: true, repo: { packageName: 'demo' } }))
+  })
+}
+
 // Small regression: manual registration must not set any scan result to registering.
 test('manual registration can be retried without discarding scan results', async (t) => {
   const { view, requests, rows, rowButton, formButton, urlInput } = await openPanel(t)
   const submit = () => view.root.findByType('form').props.onSubmit({ preventDefault() {} })
   const labels = () => rows().map((_, i) => rowButton(i).children.join(''))
   const initialLabels = labels()
+  const select = view.root.findByType('select')
+  const selected = select.findAllByType('option').find((option) => option.props.value === select.props.value)
+  assert.deepEqual(selected.children, ['Use default: no extra build command'])
   await act(async () => submit())
+  assert.equal(requests[0].buildCommand, '')
   assert.deepEqual(formButton().children, ['Registering…'])
   assert.deepEqual(labels(), initialLabels)
   await act(async () => requests[0].respond({ ok: false, reason: 'timeout' }))

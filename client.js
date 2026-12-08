@@ -24,7 +24,10 @@ window.__ModuleLoader__.load({
         urlHint: 'HTTPS or SSH.',
         branchLabel: 'Branch',
         buildLabel: 'Build command (optional)',
-        buildHint: 'Runs before npm pack.',
+        buildHint: 'Runs during installation, before npm pack.',
+        buildUseDefault: 'Use default',
+        buildNoCommand: 'no extra build command',
+        buildCustom: 'Custom command',
         register: 'Register',
         registering: 'Registering…',
         cancel: 'Cancel',
@@ -143,7 +146,10 @@ window.__ModuleLoader__.load({
         urlHint: '支持 HTTPS 或 SSH。',
         branchLabel: '分支',
         buildLabel: '构建命令（可选）',
-        buildHint: '在 npm pack 前执行。',
+        buildHint: '登记时不执行；安装时在 npm pack 前执行。',
+        buildUseDefault: '沿用全局默认',
+        buildNoCommand: '无额外构建命令',
+        buildCustom: '自定义命令',
         register: '登记',
         registering: '登记中…',
         cancel: '取消',
@@ -419,9 +425,9 @@ window.__ModuleLoader__.load({
       return h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(meta.key))
     }
 
-    function Field({ label, hint, wide, children }) {
+    function Field({ label, hint, wide, htmlFor, children }) {
       return h('div', { className: `dki-field${wide ? ' dki-field-wide' : ''}` },
-        h('label', null, label),
+        h('label', { htmlFor }, label),
         children,
         hint !== undefined ? h('small', null, hint) : null)
     }
@@ -530,7 +536,9 @@ window.__ModuleLoader__.load({
       const [formError, setFormError] = useState(null)
       const [urlValue, setUrlValue] = useState('')
       const [branchValue, setBranchValue] = useState('main')
-      const [buildValue, setBuildValue] = useState('')
+      const [buildChoice, setBuildChoice] = useState('')
+      const [customBuild, setCustomBuild] = useState('')
+      const buildFieldId = React.useId()
       const [scanning, setScanning] = useState(false)
       const [suggestions, setSuggestions] = useState(null)
       const [settingsOpen, setSettingsOpen] = useState(false)
@@ -683,7 +691,8 @@ window.__ModuleLoader__.load({
             setFormError(null)
             setUrlValue('')
             setBranchValue('main')
-            setBuildValue('')
+            setBuildChoice('')
+            setCustomBuild('')
           }
           setSuggestions((items) => items?.filter((item) =>
             suggestionKey(item) !== key && item.packageName !== repo.packageName) ?? null)
@@ -704,8 +713,10 @@ window.__ModuleLoader__.load({
           setFormError(tr('urlLabel'))
           return
         }
-        void register({ url: urlValue, branch: branchValue, buildCommand: buildValue })
-      }, [branchValue, buildValue, register, tr, urlValue])
+        const buildCommand = buildChoice === 'custom' ? customBuild.trim() : buildChoice
+        if (buildChoice === 'custom' && !buildCommand) return // The native required/pattern checks explain the error.
+        void register({ url: urlValue, branch: branchValue, buildCommand })
+      }, [branchValue, buildChoice, customBuild, register, tr, urlValue])
 
       const scan = useCallback(async () => {
         setScanning(true)
@@ -944,13 +955,22 @@ window.__ModuleLoader__.load({
                       placeholder: 'main',
                       onChange: (event) => setBranchValue(event.target.value),
                     })),
-                  h(Field, { label: tr('buildLabel'), hint: tr('buildHint'), wide: true },
-                    h('input', {
+                  h(Field, { label: tr('buildLabel'), htmlFor: buildFieldId, hint: tr('buildHint'), wide: true },
+                    h('select', {
+                      id: buildFieldId,
                       className: 'dki-input',
-                      value: buildValue,
-                      placeholder: 'pnpm build',
-                      onChange: (event) => setBuildValue(event.target.value),
-                    }))),
+                      value: buildChoice,
+                      onChange: (event) => setBuildChoice(event.target.value),
+                    },
+                    h('option', { value: '' }, `${tr('buildUseDefault')}: ${data?.settings?.defaultBuildCommand?.trim() || tr('buildNoCommand')}`),
+                    ['npm run build', 'pnpm build', 'yarn build'].map((cmd) => h('option', { key: cmd, value: cmd }, cmd)),
+                    h('option', { value: 'custom' }, tr('buildCustom')))),
+                  buildChoice === 'custom' ? h(Field, { label: tr('buildCustom'), htmlFor: `${buildFieldId}-custom`, wide: true },
+                    h('input', {
+                      id: `${buildFieldId}-custom`, className: 'dki-input', value: customBuild,
+                      required: true, pattern: '.*\\S.*', placeholder: 'npm run compile',
+                      onChange: (event) => setCustomBuild(event.target.value),
+                    })) : null),
                 formError !== null
                   ? h('div', { className: 'dki-note dki-note-error' }, formError)
                   : null,
