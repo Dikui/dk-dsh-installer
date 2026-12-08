@@ -40,13 +40,15 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en' 
   let view
   await act(async () => { view = create(render()) })
   t.after(() => act(() => view.unmount()))
-  const button = (label) => view.root.findAllByType('button').find((node) => node.children.includes(label))
+  const button = (label) => view.root.findAllByType('button').find((node) => text(node) === label)
   const headerText = () => text(view.root.findByType('header'))
-  return { button, headerText, requests, elapse: (ms) => { now += ms; tick() } }
+  return { view, button, headerText, requests, elapse: (ms) => { now += ms; tick() } }
 }
 
 function text(node) {
-  return typeof node === 'string' ? node : node.children.map(text).join(' ')
+  if (typeof node === 'string') return node
+  if (node.props?.['aria-hidden'] === 'true') return ''
+  return node.children.map(text).filter(Boolean).join(' ')
 }
 
 // Small spec: the header offers only a checked newer version and triggers a separate explicit update.
@@ -100,4 +102,34 @@ test('a Chinese Dev plugins panel checks Installer automatically with zero repos
   assert.match(headerText(), /安装器 v1\.2\.3/)
   assert.match(headerText(), /无法检查安装器更新.*GitHub returned HTTP 503/)
   assert.equal(button('更新安装器'), undefined)
+})
+
+// Small spec: a check must not reflow the page. The status row is always mounted, and the
+// update buttons reserve the wider label, so the header keeps one height and one row.
+test('the Dev plugins header keeps its status line and button widths across a check', async (t) => {
+  const { view, button, requests } = await renderPanel(t)
+  const header = () => view.root.findByType('header')
+  const meta = () => header().findByProps({ className: 'dki-header-meta' })
+  const statusLine = () => header().findByProps({ className: 'dki-muted dki-update-hint dki-installer-status' })
+  const labels = (node) => node
+    .findAll((child) => typeof child.type === 'string' && child.props.className?.startsWith('dki-label-stack-line'))
+    .map((child) => child.children.join(''))
+
+  // The status row exists before the first check, so the header cannot gain a line later.
+  assert.deepEqual(meta().children.map((child) => child.props.className), [
+    'dki-muted dki-update-hint',
+    'dki-muted dki-update-hint dki-installer-status',
+  ])
+  assert.equal(statusLine().props.role, undefined)
+  assert.equal(text(statusLine()), '')
+  // Both labels live in the button, so its width is the wider label in every state.
+  assert.deepEqual(labels(button('Check for updates')), ['Check for updates', 'Checking…'])
+
+  await act(async () => button('Check for updates').props.onClick())
+  assert.deepEqual(labels(button('Checking…')), ['Checking…', 'Check for updates'])
+
+  await act(async () => requests[0].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } }))
+  assert.deepEqual(labels(button('Check for updates')), ['Check for updates', 'Checking…'])
+  assert.match(text(statusLine()), /No newer Installer version/)
+  assert.equal(statusLine().props.role, 'status')
 })

@@ -39,7 +39,7 @@ async function renderPanel(t, repos = [], settings = {}) {
   await act(async () => { view = create(panel()) })
   t.after(() => act(() => view.unmount()))
   const buttons = () => view.root.findAllByType('button')
-  const button = (text) => buttons().find((node) => node.children.includes(text))
+  const button = (label) => buttons().find((node) => visibleText(node) === label)
   const rows = () => view.root.findAllByProps({ className: 'dki-suggestion' })
   const rowButton = (i) => rows()[i].findByType('button')
   const formButton = () => view.root.findByProps({ type: 'submit' })
@@ -60,9 +60,11 @@ async function openPanel(t) {
 // Model the native closed-details visibility rule, not browser layout.
 function visibleText(node) {
   if (typeof node === 'string') return node
+  // Label stacks keep an aria-hidden twin so the button width never changes; it is not content.
+  if (node.props?.['aria-hidden'] === 'true') return ''
   const children = node.type === 'details' && !node.props.open
     ? node.children.filter((child) => child.type === 'summary') : node.children
-  return (children ?? []).map(visibleText).join(' ')
+  return (children ?? []).map(visibleText).filter(Boolean).join(' ')
 }
 
 test('repository details stay available without crowding the update action', async (t) => {

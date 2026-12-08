@@ -312,12 +312,18 @@ window.__ModuleLoader__.load({
 
     const CSS = `
       .dki-page { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
-      .dki-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 24px 14px; border-bottom: 1px solid var(--dsw-alias-border-l2); flex-wrap: wrap; }
+      /* A fixed two-column header keeps the actions on the same row in every state, so checking never reflows the page. */
+      .dki-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 16px; padding: 20px 24px 14px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
       .dki-heading h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; }
-      .dki-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+      .dki-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
       .dki-header-actions, .dki-update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-      .dki-update-hint { flex-basis: 100%; }
-      .dki-installer-status { overflow-wrap: anywhere; white-space: pre-wrap; }
+      .dki-header-actions { justify-content: flex-end; }
+      .dki-header-meta { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .dki-installer-status { min-height: 1.5em; overflow-wrap: anywhere; white-space: pre-wrap; }
+      /* Stack the idle and busy labels so a button keeps one width while its state changes. */
+      .dki-label-stack { display: inline-grid; justify-items: center; }
+      .dki-label-stack-line { grid-area: 1 / 1; white-space: nowrap; }
+      .dki-label-stack-reserve { visibility: hidden; }
       .dki-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 40px; }
       .dki-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
       .dki-stat { border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); border-radius: var(--dsw-radius-lg); padding: 12px 14px; }
@@ -383,6 +389,10 @@ window.__ModuleLoader__.load({
       .dki-dialog p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; }
       .dki-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
       .dki-muted { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+      @media (max-width: 860px) {
+        .dki-header { grid-template-columns: minmax(0, 1fr); }
+        .dki-header-actions { justify-content: flex-start; }
+      }
       @media (max-width: 720px) {
         .dki-header { padding: 16px; }
         .dki-scroll { padding: 14px 16px 32px; }
@@ -609,6 +619,13 @@ window.__ModuleLoader__.load({
         failed.map(({ packageName, reason, detail }) => h('div', { key: packageName },
           `${packageName}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)),
         skipped.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${skipped.join(', ')}`) : null)
+    }
+
+    // Render two possible labels in the same grid cell, hiding one, so the button keeps the width of the wider label.
+    function StableLabel({ current, alternate }) {
+      return h('span', { className: 'dki-label-stack' },
+        h('span', { className: 'dki-label-stack-line' }, current),
+        h('span', { className: 'dki-label-stack-line dki-label-stack-reserve', 'aria-hidden': 'true' }, alternate))
     }
 
     function InstallerPanel({ tr }) {
@@ -996,13 +1013,19 @@ window.__ModuleLoader__.load({
                 className: 'dki-btn',
                 disabled: loading || checking || mutationsBlocked || busyRef.current !== null,
                 onClick: () => { void checkAll() },
-              }, checking ? tr('checking') : tr('checkAll')),
+              }, h(StableLabel, {
+                current: checking ? tr('checking') : tr('checkAll'),
+                alternate: checking ? tr('checkAll') : tr('checking'),
+              })),
               h('button', {
                 type: 'button',
                 className: 'dki-btn',
                 disabled: loading || checking || mutationsBlocked || busyRef.current !== null || confirm !== null || !hasBatchCandidates,
                 onClick: () => { void updateAll() },
-              }, updatingAll ? tr('updatingAll') : tr('updateAll'))),
+              }, h(StableLabel, {
+                current: updatingAll ? tr('updatingAll') : tr('updateAll'),
+                alternate: updatingAll ? tr('updateAll') : tr('updatingAll'),
+              }))),
             candidate && !updatingInstaller ? h('button', {
               type: 'button',
               className: 'dki-btn',
@@ -1020,8 +1043,13 @@ window.__ModuleLoader__.load({
               disabled: mutationsBlocked,
               onClick: () => setFormOpen((open) => !open),
             }, tr('addRepo'))),
-          h('div', { className: 'dki-muted dki-update-hint' }, tr('batchHint')),
-          installerStatus ? h('div', { className: 'dki-muted dki-update-hint dki-installer-status', role: 'status' }, installerStatus) : null),
+          h('div', { className: 'dki-header-meta' },
+            h('div', { className: 'dki-muted dki-update-hint' }, tr('batchHint')),
+            // Keep this row mounted so the header height does not change when the first status arrives.
+            h('div', {
+              className: 'dki-muted dki-update-hint dki-installer-status',
+              ...(installerStatus ? { role: 'status' } : {}),
+            }, installerStatus))),
 
         h('div', { className: 'dki-scroll' },
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
