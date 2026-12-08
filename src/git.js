@@ -21,6 +21,48 @@ export function expandHome(value) {
   return value
 }
 
+/**
+ * Environment overrides for the git/npm processes this installer starts.
+ *
+ * The overrides are passed to a single child process (or one build shell) and
+ * never written to git config or the DSH process environment. When no CA file,
+ * proxy or skip flag is configured this is an empty object, so child processes
+ * keep inheriting the normal system trust store.
+ * @param {Record<string, any>} [settings] - Installer settings.
+ * @returns {Record<string, string>} Child-only environment overrides.
+ */
+export function transportEnvironment(settings = {}) {
+  const source = settings !== null && typeof settings === 'object' ? settings : {}
+  const env = {}
+  const caFile = typeof source.gitCaFile === 'string' && source.gitCaFile.trim().length > 0
+    ? expandHome(source.gitCaFile.trim())
+    : undefined
+  const proxy = typeof source.httpsProxy === 'string' && source.httpsProxy.trim().length > 0
+    ? source.httpsProxy.trim()
+    : undefined
+  if (caFile !== undefined) {
+    env.GIT_SSL_CAINFO = caFile
+    env.NODE_EXTRA_CA_CERTS = caFile
+    env.npm_config_cafile = caFile
+  }
+  if (source.skipTlsVerify === true) {
+    env.GIT_SSL_NO_VERIFY = '1'
+    env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+    env.npm_config_strict_ssl = 'false'
+  }
+  if (proxy !== undefined) {
+    // Git uses libcurl, which reads the lowercase/uppercase proxy variables;
+    // npm and pnpm also read their npm_config_* equivalents.
+    env.HTTPS_PROXY = proxy
+    env.https_proxy = proxy
+    env.HTTP_PROXY = proxy
+    env.http_proxy = proxy
+    env.npm_config_proxy = proxy
+    env.npm_config_https_proxy = proxy
+  }
+  return env
+}
+
 /** @param {string} candidate @returns {Promise<boolean>} Whether the file is executable. */
 async function executable(candidate) {
   try {
@@ -105,7 +147,7 @@ export async function run(file, args, options = {}) {
 /**
  * Run git, reporting a missing executable distinctly.
  * @param {string[]} args - Git arguments.
- * @param {{ cwd?: string, timeout?: number }} [options] - Options.
+ * @param {{ cwd?: string, timeout?: number, env?: Record<string, string>, transport?: Record<string, any> }} [options] - Options.
  * @returns {Promise<ReturnType<typeof run> & { reason?: string }>} Result.
  */
 export async function git(args, options = {}) {
@@ -120,6 +162,9 @@ export async function git(args, options = {}) {
       ...(process.env.GIT_SSH_COMMAND === undefined || process.env.GIT_SSH_COMMAND.length === 0
         ? { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
         : {}),
+      // CA/proxy/skip-verify settings are scoped to this child process only.
+      ...(options.transport === undefined ? {} : transportEnvironment(options.transport)),
+      ...options.env,
     },
   })
   return result
@@ -128,7 +173,7 @@ export async function git(args, options = {}) {
 /**
  * Run a user-configured build command through `/bin/sh`.
  * @param {string} command - Shell command.
- * @param {{ cwd: string, timeout: number }} options - Execution options.
+ * @param {{ cwd: string, timeout: number, env?: Record<string, string> }} options - Execution options.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
 export async function shell(command, options) {
@@ -172,9 +217,10 @@ async function sameDirectory(a, b) {
  * @param {string} repoPath - Clone directory.
  * @param {number} timeout - Git timeout.
  * @param {string} [branch] - Remote branch to read the fetched tip of.
+ * @param {Record<string, any>} [transport] - Child-only transport settings.
  * @returns {Promise<Record<string, any>>} Facts or an error.
  */
-export async function checkoutInfo(repoPath, timeout = 20000, branch) {
+export async function checkoutInfo(repoPath, timeout = 20000, branch, transport) {
   try {
     const info = await stat(repoPath)
     if (!info.isDirectory()) return { ok: false, reason: 'not-directory', detail: repoPath }
@@ -183,10 +229,10 @@ export async function checkoutInfo(repoPath, timeout = 20000, branch) {
   }
 
   const [root, head, ref, remote] = await Promise.all([
-    git(['rev-parse', '--show-toplevel'], { cwd: repoPath, timeout }),
-    git(['rev-parse', 'HEAD'], { cwd: repoPath, timeout }),
-    git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoPath, timeout }),
-    git(['remote', 'get-url', 'origin'], { cwd: repoPath, timeout }),
+    git(['rev-parse', '--show-toplevel'], { cwd: repoPath, timeout, transport }),
+    git(['rev-parse', 'HEAD'], { cwd: repoPath, timeout, transport }),
+    git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoPath, timeout, transport }),
+    git(['remote', 'get-url', 'origin'], { cwd: repoPath, timeout, transport }),
   ])
   if (!root.ok || !head.ok) {
     return { ok: false, reason: 'not-git', detail: root.stderr || head.stderr || root.message }
@@ -198,7 +244,7 @@ export async function checkoutInfo(repoPath, timeout = 20000, branch) {
 
   let remoteCommit
   if (typeof branch === 'string' && branch.length > 0) {
-    const tip = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], { cwd: repoPath, timeout })
+    const tip = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], { cwd: repoPath, timeout, transport })
     if (tip.ok) remoteCommit = tip.stdout.trim()
   }
 
@@ -217,12 +263,14 @@ export async function checkoutInfo(repoPath, timeout = 20000, branch) {
  * @param {string} repoPath - Clone directory.
  * @param {string} branch - Remote branch.
  * @param {number} timeout - Git timeout.
+ * @param {Record<string, any>} [transport] - Child-only transport settings.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
-export async function fetchBranch(repoPath, branch, timeout) {
+export async function fetchBranch(repoPath, branch, timeout, transport) {
   return git(['fetch', '--quiet', '--prune', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
     cwd: repoPath,
     timeout,
+    transport,
   })
 }
 
@@ -232,10 +280,15 @@ export async function fetchBranch(repoPath, branch, timeout) {
  * @param {string} repoPath - Clone directory.
  * @param {string} branch - Remote branch.
  * @param {number} timeout - Git timeout.
+ * @param {Record<string, any>} [transport] - Child-only transport settings.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
-export async function checkoutRemote(repoPath, branch, timeout) {
-  return git(['checkout', '--quiet', '--force', '--detach', `origin/${branch}`], { cwd: repoPath, timeout })
+export async function checkoutRemote(repoPath, branch, timeout, transport) {
+  return git(['checkout', '--quiet', '--force', '--detach', `origin/${branch}`], {
+    cwd: repoPath,
+    timeout,
+    transport,
+  })
 }
 
 /**
@@ -269,10 +322,11 @@ export function sameRemote(left, right) {
  * @param {string} url - Git URL.
  * @param {string} destination - Empty destination.
  * @param {number} timeout - Git timeout.
+ * @param {Record<string, any>} [transport] - Child-only transport settings.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
-export async function cloneRepo(url, destination, timeout) {
-  return git(['clone', '--quiet', url, destination], { timeout })
+export async function cloneRepo(url, destination, timeout, transport) {
+  return git(['clone', '--quiet', url, destination], { timeout, transport })
 }
 
 /**
@@ -329,7 +383,7 @@ export async function listTarballEntries(tarball, timeout) {
 /**
  * Build (optional) and pack a managed clone into a new archive directory.
  * @param {{ dir: string, buildCommand?: string }} repo - Clone with its build command.
- * @param {{ commandTimeoutMs: number, defaultBuildCommand?: string }} settings - Settings.
+ * @param {{ commandTimeoutMs: number, defaultBuildCommand?: string } & Record<string, any>} settings - Settings.
  * @param {{ archiveRoot: string, directoryName: string }} target - Destination.
  * @returns {Promise<Record<string, any>>} Pack result.
  */
@@ -339,10 +393,13 @@ export async function packRepo(repo, settings, target) {
   const buildCommand = typeof repo.buildCommand === 'string' && repo.buildCommand.trim().length > 0
     ? repo.buildCommand.trim()
     : (settings.defaultBuildCommand ?? '').trim()
+  // npm and the optional build command are installer-started children too, so
+  // the same CA/proxy/skip-verify overrides apply without touching the machine.
+  const transport = transportEnvironment(settings)
 
   let buildOutput = ''
   if (buildCommand.length > 0) {
-    const built = await shell(buildCommand, { cwd: repo.dir, timeout: settings.commandTimeoutMs })
+    const built = await shell(buildCommand, { cwd: repo.dir, timeout: settings.commandTimeoutMs, env: transport })
     buildOutput = `${built.stdout}\n${built.stderr}`.trim()
     if (!built.ok) {
       return {
@@ -361,7 +418,7 @@ export async function packRepo(repo, settings, target) {
   const packed = await run(npm, args, {
     cwd: repo.dir,
     timeout: settings.commandTimeoutMs,
-    env: { npm_config_color: 'false' },
+    env: { npm_config_color: 'false', ...transport },
   })
   const output = `${packed.stdout}\n${packed.stderr}`.trim()
   if (!packed.ok) {

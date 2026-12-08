@@ -9,8 +9,9 @@ const client = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 const commit = '1234567890abcdef1234567890abcdef12345678'
 
 // Exercise the real panel slot, with a fake Host HTTP API and page clock.
-async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en' } = {}) {
+async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en', settings = {} } = {}) {
   const requests = []
+  let pageSettings = { autoCheckMinutes, ...settings }
   let installer = { version: '1.2.3', status: 'unchecked' }
   let render
   let now = 100_000
@@ -23,10 +24,12 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en' 
   const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
   const fetch = async (url, options) => {
     const route = url.split('/').pop()
-    if (route === 'list') return Response.json({ ok: true, installer, repos, settings: { autoCheckMinutes } })
+    if (route === 'list') return Response.json({ ok: true, installer, repos, settings: pageSettings })
     const { promise, resolve } = Promise.withResolvers()
-    requests.push({ route, body: JSON.parse(options.body), respond(body, status = 200) {
+    const requestBody = JSON.parse(options.body)
+    requests.push({ route, body: requestBody, respond(body, status = 200) {
       installer = body.installer ?? installer
+      if (route === 'settings' && requestBody.settings !== undefined) pageSettings = requestBody.settings
       resolve(Response.json(body, { status }))
     } })
     return promise
@@ -152,4 +155,54 @@ test('the Dev plugins header keeps its status line and button widths across a ch
   assert.deepEqual(labels(button('Check for Installer updates')), ['Check for Installer updates', 'Checking Installer…'])
   assert.match(text(statusLine()), /No newer Installer version/)
   assert.equal(statusLine().props.role, 'status')
+})
+
+// Small spec: a certificate-chain failure is named on the page and leads to the transport settings.
+test('a certificate-chain failure is explained and links to settings', async (t) => {
+  const { view, button, headerText, requests } = await renderPanel(t)
+  await act(async () => button('Check for Installer updates').props.onClick())
+  await act(async () => requests[0].respond({ ok: true, installer: {
+    version: '1.2.3', status: 'check-error', reason: 'tls-certificate', detail: 'unable to get local issuer certificate',
+  } }))
+  assert.match(headerText(), /TLS certificate chain verification failed/)
+  assert.match(headerText(), /intermediary device rewriting TLS/)
+  const openSettings = button('Open settings')
+  assert.ok(openSettings)
+  await act(async () => openSettings.props.onClick())
+  assert.match(text(view.root), /Git CA file \(optional\)/)
+  assert.match(text(view.root), /HTTPS proxy \(optional\)/)
+})
+
+// Small spec: a repository check error caused by TLS keeps the restart history but names the certificate cause.
+test('a repository certificate failure keeps its details and offers the settings link', async (t) => {
+  const { view, button } = await renderPanel(t, {
+    repos: [{
+      id: 'demo', packageName: 'demo-plugin', installed: true, dir: '/cache/demo', status: 'error',
+      error: 'tls-certificate', errorDetail: 'self-signed certificate in certificate chain',
+      flags: { canInstall: true },
+    }],
+  })
+  assert.match(text(view.root), /TLS certificate chain verification failed/)
+  assert.match(text(view.root), /self-signed certificate in certificate chain/)
+  const openSettings = button('Open settings')
+  assert.ok(openSettings)
+  await act(async () => openSettings.props.onClick())
+  assert.match(text(view.root), /Git CA file \(optional\)/)
+})
+
+// Small spec: turning off verification is explicit, saved, and keeps warning after the page reloads.
+test('the skip-verification warning persists across a settings reload', async (t) => {
+  const { view, button, headerText, requests } = await renderPanel(t)
+  assert.doesNotMatch(headerText(), /TLS verification is off/)
+  await act(async () => button('Settings').props.onClick())
+  const checkbox = view.root.findAllByType('input').find((node) => node.props.type === 'checkbox')
+  assert.equal(checkbox.props.checked, false)
+  await act(async () => checkbox.props.onChange({ target: { checked: true } }))
+  assert.match(text(view.root), /TLS verification is off/)
+  await act(async () => button('Save').props.onClick())
+  assert.equal(requests[0].route, 'settings')
+  assert.equal(requests[0].body.settings.skipTlsVerify, true)
+  await act(async () => requests[0].respond({ ok: true }))
+  assert.match(headerText(), /TLS verification is off/)
+  assert.match(text(view.root), /TLS verification is off/)
 })

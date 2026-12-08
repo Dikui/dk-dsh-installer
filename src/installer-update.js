@@ -48,8 +48,12 @@ export function compareVersions(left, right) {
   return compare(a.prerelease.length, b.prerelease.length)
 }
 
-async function getJson(fetchInstaller, url, signal) {
-  const response = await fetchInstaller(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } })
+async function getJson(fetchInstaller, url, signal, headers = {}) {
+  const response = await fetchInstaller(url, {
+    signal,
+    redirect: 'error',
+    headers: { Accept: 'application/json', ...headers },
+  })
   if (!response.ok) {
     await response.body?.cancel()
     throw new Error(`GitHub returned HTTP ${response.status}`)
@@ -71,6 +75,45 @@ async function getJson(fetchInstaller, url, signal) {
   }
 }
 
+/**
+ * Decode a `contents` API payload. The API normally returns base64 in a JSON
+ * envelope; accepting a plain manifest as well keeps a raw-response mock and a
+ * future `Accept: application/vnd.github.raw` variant working.
+ * @param {any} value - Parsed contents response.
+ * @returns {any} Package manifest.
+ */
+function decodeContentsManifest(value) {
+  if (value !== null && typeof value === 'object' && typeof value.content !== 'string') {
+    if (typeof value.name === 'string' && typeof value.version === 'string') return value
+    throw new Error('GitHub did not return the Installer package.json')
+  }
+  if (value === null || typeof value !== 'object' || typeof value.content !== 'string') {
+    throw new Error('GitHub did not return the Installer package.json')
+  }
+  const encoding = value.encoding ?? 'base64'
+  if (encoding !== 'base64') throw new Error(`GitHub returned an unsupported content encoding: ${String(encoding)}`)
+  let text
+  try {
+    text = Buffer.from(value.content.replace(/\s+/g, ''), 'base64').toString('utf8')
+  } catch {
+    throw new Error('GitHub returned an invalid base64 package.json')
+  }
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error('GitHub returned an invalid package.json')
+  }
+}
+
+/**
+ * Read the Installer's current commit and manifest.
+ *
+ * Both requests stay on api.github.com: the previous implementation read
+ * package.json from raw.githubusercontent.com, which is commonly intercepted
+ * separately from the API host.
+ * @param {typeof fetch} fetchInstaller - Fetch implementation.
+ * @returns {Promise<{ commit: string, manifest: any }>} Upstream facts.
+ */
 export async function readUpstreamInstaller(fetchInstaller) {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const tip = await getJson(fetchInstaller, `https://api.github.com/repos/${REPO}/git/ref/heads/main`, signal)
@@ -78,7 +121,16 @@ export async function readUpstreamInstaller(fetchInstaller) {
   if (tip?.ref !== MAIN || tip?.object?.type !== 'commit' || !isFullCommit(commit)) {
     throw new Error('GitHub did not return a full Installer main commit')
   }
-  const packageJson = await getJson(fetchInstaller, `https://raw.githubusercontent.com/${REPO}/${commit}/package.json`, signal)
+  const contents = await getJson(
+    fetchInstaller,
+    `https://api.github.com/repos/${REPO}/contents/package.json?ref=${commit}`,
+    signal,
+    { Accept: 'application/vnd.github+json' },
+  )
+  const packageJson = decodeContentsManifest(contents)
   if (packageJson?.name !== INSTALLER_PACKAGE) throw new Error('unexpected Installer package name')
+  if (typeof packageJson.version !== 'string' || packageJson.version.length === 0) {
+    throw new Error('the Installer manifest has no version')
+  }
   return { commit, manifest: packageJson }
 }

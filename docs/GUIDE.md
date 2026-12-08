@@ -8,10 +8,22 @@
 - **一键更新**：重新获取远端提交，只更新当前 profile 里已登记、已安装且安装来源与记录匹配的其他插件；不会检查或更新安装器。提交未变就跳过，不要求版本号变化；某项失败时继续更新其他项。结果会提示失败原因和需重启的数量。没有匹配记录的插件可以先单独更新或重装。
 - **检查更新**：只检查已登记的其他插件。
 - **安装器版本**：页头显示当前运行版本。「检查安装器更新」只检查安装器本身，无需登记；仅发现更高版本时显示「更新安装器」。自动检查仍会分别检查两类更新。
-- **设置**：归档目录、克隆缓存目录（checkoutRoot）、扫描目录、git/命令超时、默认构建命令、自动检测间隔（分钟，0 关闭）。
+- **设置**：归档目录、克隆缓存目录（checkoutRoot）、扫描目录、git/命令超时、默认构建命令、自动检测间隔（分钟，0 关闭）、Git CA 文件、HTTPS 代理、跳过 TLS 校验、安装器安装源。
 - **登记新插件**：git 地址（HTTPS/SSH，必填）；可指定分支（默认 `main`）。「构建命令」下拉框显示当前全局默认值，也可以选 `npm run build`、`pnpm build`、`yarn build` 或输入自定义命令。沿用默认时以安装时的设置为准；默认未设置则不额外执行构建命令。
 - **待登记建议**：扫描当前 profile 的 `file:` 依赖与常见项目目录，优先读取插件仓库的 origin，找不到时使用包清单里的仓库地址。标准 GitHub SSH 地址会建议「使用 HTTPS 登记」；手动登记仍按输入的协议连接，不修改原仓库。
 - **仓库卡片**：默认显示包名、版本、状态及「安装」「更新」或「重新安装」按钮。展开「详情与管理」可查看分支、远端地址、克隆缓存目录和安装记录，也可卸载或移出列表。
+
+## 网络与证书
+
+CA 文件、代理和跳过校验只作用于安装器自己启动的 git/npm 子进程：
+
+- CA 文件通过 `GIT_SSL_CAINFO`、`npm_config_cafile`、`NODE_EXTRA_CA_CERTS` 传给子进程。
+- 代理写入 `HTTPS_PROXY`/`https_proxy`、`HTTP_PROXY`/`http_proxy` 以及 npm 的 `npm_config_proxy`/`npm_config_https_proxy`。
+- 跳过校验通过 `GIT_SSL_NO_VERIFY=1`、`npm_config_strict_ssl=false`、`NODE_TLS_REJECT_UNAUTHORIZED=0` 传给子进程。
+
+安装器不会执行 `git config --global`，也不会修改系统信任库或 DSH 进程的环境。跳过校验默认关闭；开启后设置页和页头会保留警示。
+
+证书类失败会单独识别为 `tls-certificate`：页面显示「证书链校验失败，常见原因是中间设备改写了 TLS」，并给出前往设置的入口。其他网络错误仍保留原来的原因码和原始输出。
 
 ## 状态
 
@@ -22,7 +34,7 @@
 | 更新状态未知 | 没有可比对的远端提交，或当前 profile 不使用安装器记录的安装包 |
 | 未安装 | 仓库已登记，但 profile 里还没有这个包 |
 | 缓存缺失 | 克隆缓存目录不存在，检查或安装会重新克隆 |
-| 检查失败 | git 不可用、网络失败、克隆的 origin 与登记地址不符、缺少 git 地址等 |
+| 检查失败 | git 不可用、网络失败、证书失败、克隆的 origin 与登记地址不符、缺少 git 地址等 |
 
 如果本次运行中安装的包需要重启才能生效，卡片会提醒完全退出并重新打开 DeepSeek Harness，无需重装。重启后卡片不再提示，上次安装结果和原因仍可在「详情与管理」查看。
 
@@ -42,9 +54,13 @@
 
 如果插件管理器在安装阶段拒绝软件包，会恢复 profile 的包清单和锁文件。软件包保存后，启用失败不一定会回滚；插件可能仍运行旧版本或暂时不可用，此时请到 DSH 的 Plugins 页面查看。
 
+以上第 1–11 步的 git/npm 子进程都会收到设置里的 CA 文件、代理和跳过校验开关；不会写全局 git 配置。
+
 ## 更新安装器自身
 
-安装器只信任 GitHub 上 `Dikui/dk-dsh-installer` 的 `main`。检查读取分支的完整提交哈希，再读取该提交的 `package.json`。点「更新安装器」只安装最后一次检查通过的更高版本和对应提交，不使用登记表、自定义来源或构建命令。候选在安装器 Host 重载后会失效，需重新检查。
+安装器只信任 GitHub 上 `Dikui/dk-dsh-installer` 的 `main`。检查先用 `api.github.com` 读取分支的完整提交哈希，再用同一个 `api.github.com` 的 contents 接口读取该提交的 `package.json`；不再请求 `raw.githubusercontent.com`。点「更新安装器」只安装最后一次检查通过的更高版本和对应提交，不使用登记表、自定义来源或构建命令。候选在安装器 Host 重载后会失效，需重新检查。
+
+默认安装源仍是该提交的 `github:` spec。如果设置里的「安装器安装源」填了 `.tgz` 的 https 地址或本地绝对路径，安装器会先下载/读取该 tgz，校验包名、版本和 `dsh.bundle.patch`，再交给插件管理器以 `file:` 安装；这条路径不会让 pnpm 再去 `git clone`。tarball 的包名必须是 `dk-dsh-installer`，版本必须与检查到的版本一致。
 
 更新由 DSH 官方插件管理器安装并启用；不会代为批准构建脚本。更新本地链接或归档安装也会把来源换成官方 Git 提交。若提示重启，请完全退出并重新打开 DeepSeek Harness，不只是刷新页面；若无法确认结果或启用失败，请到 DSH 的 Plugins 页面查看已保存状态。不要同时从 Plugins 或 CLI 安装安装器。
 
@@ -60,7 +76,11 @@
     "gitTimeoutMs": 20000,
     "commandTimeoutMs": 600000,
     "defaultBuildCommand": "",
-    "autoCheckMinutes": 10
+    "autoCheckMinutes": 10,
+    "gitCaFile": "",
+    "httpsProxy": "",
+    "skipTlsVerify": false,
+    "installerTarball": ""
   },
   "repos": [
     {
