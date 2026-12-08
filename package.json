@@ -1,8 +1,8 @@
 {
   "name": "dk-dsh-installer",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "private": true,
-  "description": "Register local git plugin repositories, check for updates, and install built tarballs into the current profile.",
+  "description": "Register remote plugin repositories, build from their branches, and install built tarballs into the current profile.",
   "type": "module",
   "license": "UNLICENSED",
   "exports": {

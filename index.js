@@ -24,16 +24,13 @@ export function apply(ctx) {
   const handlers = {
     list: (operations) => operations.list(),
     register: (operations, body) => operations.register({
-      path: body.path,
       url: body.url,
+      branch: body.branch,
       buildCommand: body.buildCommand,
     }),
     remove: (operations, body) => operations.remove(body.id),
     check: (operations) => operations.checkAll(),
-    install: (operations, body) => operations.install(body.id, {
-      pull: body.pull === true,
-      allowDirty: body.allowDirty === true,
-    }),
+    install: (operations, body) => operations.install(body.id),
     uninstall: (operations, body) => operations.uninstall(body.id),
     scan: (operations) => operations.scan(),
     settings: (operations, body) => operations.settings(body.settings ?? body),

@@ -1,124 +1,112 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { homedir } from 'node:os'
+import { cloneDirectoryName, expandHome, sameRemote } from '../src/git.js'
 import {
   DEFAULT_SETTINGS,
   archiveDirectoryName,
   isInside,
+  isStatus,
   normalizeRegistry,
+  normalizeRepo,
   normalizeSettings,
-  parseAheadBehind,
   repoFlags,
+  shortCommit,
   statusOf,
-  worktreeHash,
 } from '../src/model.js'
-import { cloneDirectoryName, expandHome } from '../src/git.js'
 
-test('normalizeSettings fills defaults and clamps timeouts', () => {
-  const settings = normalizeSettings({
-    archiveRoot: '~/tarballs',
-    scanRoots: ['~/Project', '  ', '~/Documents/deepseek-harness'],
+test('normalizeSettings keeps defaults and clamps values', () => {
+  const settings = normalizeSettings({})
+  assert.deepEqual(settings, { ...DEFAULT_SETTINGS })
+  assert.notEqual(settings.scanRoots, DEFAULT_SETTINGS.scanRoots)
+
+  const clamped = normalizeSettings({
+    archiveRoot: '/tmp/archive',
+    checkoutRoot: '/tmp/clones',
+    scanRoots: ['/tmp/one', ' ', ''],
     gitTimeoutMs: 5,
-    commandTimeoutMs: 9_999_999,
+    commandTimeoutMs: 10 ** 9,
     defaultBuildCommand: '  pnpm build  ',
-    autoCheckMinutes: 5,
+    autoCheckMinutes: 5000,
   })
-  assert.equal(settings.archiveRoot, '~/tarballs')
-  assert.equal(settings.checkoutRoot, DEFAULT_SETTINGS.checkoutRoot)
-  assert.deepEqual(settings.scanRoots, ['~/Project', '~/Documents/deepseek-harness'])
-  assert.equal(settings.gitTimeoutMs, DEFAULT_SETTINGS.gitTimeoutMs)
-  assert.equal(settings.commandTimeoutMs, DEFAULT_SETTINGS.commandTimeoutMs)
-  assert.equal(settings.defaultBuildCommand, 'pnpm build')
-  assert.equal(settings.autoCheckMinutes, 5)
+  assert.equal(clamped.archiveRoot, '/tmp/archive')
+  assert.equal(clamped.checkoutRoot, '/tmp/clones')
+  assert.deepEqual(clamped.scanRoots, ['/tmp/one'])
+  assert.equal(clamped.gitTimeoutMs, DEFAULT_SETTINGS.gitTimeoutMs)
+  assert.equal(clamped.commandTimeoutMs, DEFAULT_SETTINGS.commandTimeoutMs)
+  assert.equal(clamped.defaultBuildCommand, 'pnpm build')
+  assert.equal(clamped.autoCheckMinutes, DEFAULT_SETTINGS.autoCheckMinutes)
 })
 
-test('normalizeSettings limits auto-check minutes and allows disabling', () => {
-  assert.equal(normalizeSettings({}).autoCheckMinutes, 10)
-  assert.equal(normalizeSettings({ autoCheckMinutes: 0 }).autoCheckMinutes, 0)
-  assert.equal(normalizeSettings({ autoCheckMinutes: 45 }).autoCheckMinutes, 45)
-  assert.equal(normalizeSettings({ autoCheckMinutes: '15' }).autoCheckMinutes, 15)
-  assert.equal(normalizeSettings({ autoCheckMinutes: -1 }).autoCheckMinutes, 10)
-  assert.equal(normalizeSettings({ autoCheckMinutes: 5000 }).autoCheckMinutes, 10)
-  assert.equal(normalizeSettings({ autoCheckMinutes: Number.NaN }).autoCheckMinutes, 10)
-})
-
-test('normalizeRegistry drops invalid and duplicate entries', () => {
-  const state = normalizeRegistry({
-    settings: {},
+test('normalizeRegistry drops unusable entries and duplicates', () => {
+  const registry = normalizeRegistry({
+    version: 1,
+    settings: { archiveRoot: '~/archive' },
     repos: [
-      { id: 'a', packageName: 'one', path: '/tmp/one' },
-      { id: 'b', packageName: 'one', path: '/tmp/two' },
-      { id: 'c', packageName: 'two' },
-      { id: 'd', packageName: 'three', path: '/tmp/three', lastInstall: { at: 'not-a-date', version: '1.0.0' } },
+      { id: 'a', packageName: 'pkg-a', name: 'A', path: '/tmp/a', url: 'https://example.com/a.git' },
+      { id: 'a', packageName: 'pkg-b' },
+      { id: 'b', packageName: 'pkg-a' },
+      { id: 'c' },
+      { id: 'd', packageName: 'pkg-d', url: 'git@github.com:o/d.git', branch: 'dev' },
     ],
   })
-  assert.equal(state.version, 1)
-  assert.deepEqual(state.repos.map((repo) => repo.packageName), ['one', 'three'])
-  assert.equal(state.repos[0].path, '/tmp/one')
-  assert.equal(state.repos[1].lastInstall, undefined)
+  assert.equal(registry.version, 2)
+  assert.equal(registry.repos.length, 2)
+  assert.equal(registry.settings.archiveRoot, '~/archive')
+  assert.equal(registry.repos[0].branch, 'main')
+  assert.equal(registry.repos[0].url, 'https://example.com/a.git')
+  assert.equal('path' in registry.repos[0], false)
+  assert.equal(registry.repos[1].packageName, 'pkg-d')
+  assert.equal(registry.repos[1].branch, 'dev')
 })
 
-test('statusOf uses the most actionable state first', () => {
-  assert.equal(statusOf({ installed: true, ahead: 0, behind: 0 }), 'current')
-  assert.equal(statusOf({ installed: true, behind: 2 }), 'remote-ahead')
-  assert.equal(statusOf({ installed: true, ahead: 1, behind: 2 }), 'diverged')
-  assert.equal(statusOf({ installed: true, dirty: true }), 'dirty')
-  assert.equal(statusOf({ installed: true, sourceChanged: true }), 'local-changes')
-  assert.equal(statusOf({ installed: false }), 'not-installed')
-  assert.equal(statusOf({ missing: true }), 'missing')
-  assert.equal(statusOf({ error: true, installed: true }), 'error')
+test('normalizeRepo keeps legacy entries but no longer stores a checkout path', () => {
+  const repo = normalizeRepo({ id: 'x', packageName: 'pkg-x', path: '/tmp/x', lastInstall: { at: new Date().toISOString(), version: '1.0.0', worktreeHash: 'abc' } })
+  assert.equal(repo.url, undefined)
+  assert.equal(repo.branch, 'main')
+  assert.equal('path' in repo, false)
+  assert.deepEqual(Object.keys(repo.lastInstall).sort(), ['at', 'version'])
+  assert.equal(normalizeRepo({ id: 'x' }), null)
 })
 
-test('repoFlags separates update, install, and pull', () => {
-  assert.deepEqual(repoFlags({ installed: true, behind: 2, dirty: false }), {
-    hasUpdate: true,
-    needsInstall: false,
-    canPull: true,
-    canInstall: true,
-  })
-  assert.deepEqual(repoFlags({ installed: true, behind: 2, dirty: true }), {
-    hasUpdate: true,
-    needsInstall: true,
-    canPull: false,
-    canInstall: true,
-  })
-  assert.equal(repoFlags({ installed: false }).needsInstall, true)
-  assert.equal(repoFlags({ missing: true }).canInstall, false)
+test('statusOf reports the remote model states', () => {
+  assert.equal(statusOf({}), 'not-installed')
+  assert.equal(statusOf({ installed: true }), 'current')
+  assert.equal(statusOf({ installed: true, updateAvailable: true }), 'update-available')
+  assert.equal(statusOf({ installed: true, missing: true }), 'missing')
+  assert.equal(statusOf({ error: true, installed: true, updateAvailable: true }), 'error')
+  assert.equal(isStatus('update-available'), true)
+  assert.equal(isStatus('dirty'), false)
 })
 
-test('parseAheadBehind reads left/right counts', () => {
-  assert.deepEqual(parseAheadBehind('2\t3\n'), { ahead: 2, behind: 3 })
-  assert.deepEqual(parseAheadBehind('0 0'), { ahead: 0, behind: 0 })
-  assert.equal(parseAheadBehind('not counts'), null)
+test('repoFlags allows installing a missing clone but not an error', () => {
+  assert.deepEqual(repoFlags({ installed: false }), { hasUpdate: false, needsInstall: true, canInstall: true })
+  assert.deepEqual(repoFlags({ installed: true, updateAvailable: true }), { hasUpdate: true, needsInstall: true, canInstall: true })
+  assert.deepEqual(repoFlags({ installed: true }), { hasUpdate: false, needsInstall: false, canInstall: true })
+  assert.equal(repoFlags({ installed: true, error: true }).canInstall, false)
+  assert.equal(repoFlags({ installed: false, missing: true }).canInstall, true)
 })
 
-test('worktreeHash changes with commit and dirty content', () => {
-  const base = { commit: 'abc', status: '', diff: '' }
-  assert.equal(worktreeHash(base), worktreeHash({ ...base }))
-  assert.notEqual(worktreeHash(base), worktreeHash({ ...base, commit: 'def' }))
-  assert.notEqual(worktreeHash(base), worktreeHash({ ...base, status: ' M package.json' }))
-  assert.notEqual(worktreeHash(base), worktreeHash({ ...base, diff: '+change' }))
+test('archiveDirectoryName is stable for a given clock', () => {
+  const date = new Date(2026, 0, 2, 3, 4, 5)
+  assert.equal(archiveDirectoryName('@scope/pkg', date), 'scope-pkg-20260102-030405')
+  assert.equal(archiveDirectoryName('weird name!', date), 'weird-name-20260102-030405')
+  assert.equal(shortCommit('abcdef1234567890'), 'abcdef12')
+  assert.equal(shortCommit(undefined), '')
 })
 
-test('archiveDirectoryName is filesystem-safe and timestamped', () => {
-  const name = archiveDirectoryName('@scope/my plugin', new Date(2026, 0, 2, 3, 4, 5))
-  assert.equal(name, 'scope-my-plugin-20260102-030405')
-  assert.match(name, /^[a-zA-Z0-9._-]+$/)
+test('isInside recognises nested paths but not siblings', () => {
+  assert.equal(isInside('/tmp/a', '/tmp/a'), true)
+  assert.equal(isInside('/tmp/a', '/tmp/a/b/c'), true)
+  assert.equal(isInside('/tmp/a', '/tmp/ab'), false)
 })
 
-test('isInside accepts the root and descendants only', () => {
-  assert.equal(isInside('/tmp/repo', '/tmp/repo'), true)
-  assert.equal(isInside('/tmp/repo', '/tmp/repo/src/file.js'), true)
-  assert.equal(isInside('/tmp/repo', '/tmp/repo-other'), false)
-  assert.equal(isInside('/tmp/repo', '/tmp'), false)
-})
-
-test('cloneDirectoryName handles HTTPS and scp-style URLs', () => {
-  assert.equal(cloneDirectoryName('https://github.com/owner/my-plugin.git'), 'my-plugin')
-  assert.equal(cloneDirectoryName('git@github.com:owner/My Plugin.git'), 'My-Plugin')
-  assert.equal(cloneDirectoryName('https://example.com/owner/repo/'), 'repo')
-})
-
-test('expandHome only expands a leading home segment', () => {
-  assert.equal(expandHome('~/Project/plugin'), `${process.env.HOME}/Project/plugin`)
-  assert.equal(expandHome('/tmp/~/not-home'), '/tmp/~/not-home')
+test('cloneDirectoryName and sameRemote normalise git addresses', () => {
+  assert.equal(cloneDirectoryName('https://github.com/Dikui/foo.git'), 'foo')
+  assert.equal(cloneDirectoryName('git@github.com:Dikui/foo.git'), 'foo')
+  assert.equal(sameRemote('https://GitHub.com/o/r.git', 'https://github.com/o/r'), true)
+  assert.equal(sameRemote('git+https://github.com/o/r.git', 'https://github.com/o/r/'), true)
+  assert.equal(sameRemote('https://github.com/o/r', 'https://github.com/o/other'), false)
+  assert.equal(sameRemote(undefined, 'https://github.com/o/r'), false)
+  assert.equal(expandHome('~/plugins').startsWith(homedir()), true)
 })

@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto'
 import { resolve, sep } from 'node:path'
 
-export const REGISTRY_VERSION = 1
+export const REGISTRY_VERSION = 2
 
 export const DEFAULT_SETTINGS = Object.freeze({
   archiveRoot: '~/Documents/deepseek-harness/.plugin-packages',
@@ -15,11 +14,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 const STATUS_VALUES = new Set([
   'current',
-  'remote-ahead',
-  'local-ahead',
-  'diverged',
-  'dirty',
-  'local-changes',
+  'update-available',
   'not-installed',
   'missing',
   'error',
@@ -85,8 +80,6 @@ function normalizeInstall(value) {
     at,
     version,
     commit: text(value.commit),
-    dirty: value.dirty === true,
-    worktreeHash: text(value.worktreeHash),
     archive: text(value.archive),
     tarball: text(value.tarball),
     application: text(value.application),
@@ -96,7 +89,8 @@ function normalizeInstall(value) {
 }
 
 /**
- * Normalize one registry entry.
+ * Normalize one registry entry. Entries registered before the remote model
+ * keep their URL and branch; the local checkout path is no longer stored.
  * @param {unknown} input - Raw entry.
  * @returns {Record<string, any> | null} Entry, or null when it cannot be used.
  */
@@ -104,15 +98,13 @@ export function normalizeRepo(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return null
   const id = text(input.id)
   const packageName = text(input.packageName)
-  const path = text(input.path)
-  if (id === undefined || packageName === undefined || path === undefined) return null
+  if (id === undefined || packageName === undefined) return null
   const repo = {
     id,
     packageName,
     name: text(input.name) ?? packageName,
-    path,
     url: text(input.url),
-    branch: text(input.branch),
+    branch: text(input.branch) ?? 'main',
     buildCommand: typeof input.buildCommand === 'string' ? input.buildCommand.trim() : '',
     addedAt: text(input.addedAt),
     lastCheck: normalizeCheck(input.lastCheck),
@@ -145,20 +137,14 @@ export function normalizeRegistry(input) {
 
 /**
  * Derive the primary display status.
- * @param {{ error?: boolean, missing?: boolean, installed?: boolean, ahead?: number, behind?: number, dirty?: boolean, sourceChanged?: boolean }} input - Facts.
+ * @param {{ error?: boolean, missing?: boolean, installed?: boolean, updateAvailable?: boolean }} input - Facts.
  * @returns {string} Status id.
  */
 export function statusOf(input) {
   if (input.error) return 'error'
   if (input.missing) return 'missing'
   if (!input.installed) return 'not-installed'
-  const ahead = Number(input.ahead) || 0
-  const behind = Number(input.behind) || 0
-  if (ahead > 0 && behind > 0) return 'diverged'
-  if (behind > 0) return 'remote-ahead'
-  if (input.dirty) return 'dirty'
-  if (input.sourceChanged) return 'local-changes'
-  if (ahead > 0) return 'local-ahead'
+  if (input.updateAvailable) return 'update-available'
   return 'current'
 }
 
@@ -169,16 +155,16 @@ export function isStatus(status) {
 
 /**
  * Compute booleans the page uses to enable actions.
- * @param {Record<string, any>} repo - Repository with derived facts.
- * @returns {{ hasUpdate: boolean, needsInstall: boolean, canPull: boolean, canInstall: boolean }} Flags.
+ * @param {{ installed?: boolean, updateAvailable?: boolean, missing?: boolean, error?: boolean }} repo - Repository with derived facts.
+ * @returns {{ hasUpdate: boolean, needsInstall: boolean, canInstall: boolean }} Flags.
  */
 export function repoFlags(repo) {
-  const hasUpdate = Number(repo.behind) > 0
+  const hasUpdate = repo.updateAvailable === true
   return {
     hasUpdate,
-    needsInstall: repo.installed !== true || repo.sourceChanged === true || repo.dirty === true,
-    canPull: hasUpdate && repo.dirty !== true && repo.missing !== true && repo.error == null,
-    canInstall: repo.missing !== true && repo.error == null,
+    needsInstall: repo.installed !== true || hasUpdate,
+    // A missing cache clone is recoverable: installing clones it again first.
+    canInstall: repo.error !== true,
   }
 }
 
@@ -210,43 +196,4 @@ export function isInside(parent, child) {
   const root = resolve(parent)
   const target = resolve(child)
   return target === root || target.startsWith(root + sep)
-}
-
-/**
- * Parse `git rev-list --left-right --count HEAD...@{u}` output.
- * @param {string} output - Command output.
- * @returns {{ ahead: number, behind: number } | null} Counts, or null when unparsable.
- */
-export function parseAheadBehind(output) {
-  const parts = String(output ?? '').trim().split(/\s+/)
-  if (parts.length !== 2) return null
-  const ahead = Number(parts[0])
-  const behind = Number(parts[1])
-  if (!Number.isInteger(ahead) || !Number.isInteger(behind) || ahead < 0 || behind < 0) return null
-  return { ahead, behind }
-}
-
-/**
- * Summarize `git status --porcelain` output.
- * @param {string} output - Status output.
- * @returns {{ dirty: boolean, count: number }} Summary.
- */
-export function parsePorcelain(output) {
-  const lines = String(output ?? '').split('\n').filter((line) => line.trim().length > 0)
-  return { dirty: lines.length > 0, count: lines.length }
-}
-
-/**
- * Content hash that changes when the installed checkout changes, including dirty files.
- * @param {{ commit?: string, status?: string, diff?: string }} input - Git facts.
- * @returns {string} Hex digest.
- */
-export function worktreeHash(input) {
-  return createHash('sha256')
-    .update(String(input.commit ?? ''))
-    .update('\n')
-    .update(String(input.status ?? ''))
-    .update('\n')
-    .update(String(input.diff ?? ''))
-    .digest('hex')
 }

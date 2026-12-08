@@ -1,10 +1,9 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, readdir, readFile, stat } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { worktreeHash } from './model.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_BUFFER = 8 * 1024 * 1024
@@ -114,7 +113,14 @@ export async function git(args, options = {}) {
   if (executablePath === null) return { ok: false, stdout: '', stderr: '', reason: 'git-unavailable' }
   const result = await run(executablePath, args, {
     ...options,
-    env: { GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+    env: {
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_OPTIONAL_LOCKS: '0',
+      // An SSH remote must fail fast instead of waiting for a passphrase prompt.
+      ...(process.env.GIT_SSH_COMMAND === undefined || process.env.GIT_SSH_COMMAND.length === 0
+        ? { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
+        : {}),
+    },
   })
   return result
 }
@@ -147,83 +153,115 @@ export async function readJson(path) {
 }
 
 /**
- * Inspect a checkout: git root, branch, dirty state, upstream counts, and a
- * content hash that includes tracked modifications.
- * @param {string} repoPath - Checkout directory.
+ * Compare two directories after resolving symlinks (macOS reports /private/...).
+ * @param {string} a - First directory.
+ * @param {string} b - Second directory.
+ * @returns {Promise<boolean>} Whether both name the same directory.
+ */
+async function sameDirectory(a, b) {
+  try {
+    return (await realpath(a)) === (await realpath(b))
+  } catch {
+    return resolve(a) === resolve(b)
+  }
+}
+
+/**
+ * Inspect a clone: repository root, HEAD, branch, origin URL, and the fetched
+ * tip of `origin/<branch>` when a branch is named.
+ * @param {string} repoPath - Clone directory.
  * @param {number} timeout - Git timeout.
+ * @param {string} [branch] - Remote branch to read the fetched tip of.
  * @returns {Promise<Record<string, any>>} Facts or an error.
  */
-export async function gitInfo(repoPath, timeout = 20000) {
+export async function checkoutInfo(repoPath, timeout = 20000, branch) {
   try {
     const info = await stat(repoPath)
-    if (!info.isDirectory()) return { ok: false, reason: 'not-directory' }
+    if (!info.isDirectory()) return { ok: false, reason: 'not-directory', detail: repoPath }
   } catch {
-    return { ok: false, reason: 'missing-path' }
+    return { ok: false, reason: 'missing-path', detail: repoPath }
   }
 
-  const root = await git(['rev-parse', '--show-toplevel'], { cwd: repoPath, timeout })
-  if (!root.ok) return { ok: false, reason: 'not-git', detail: root.stderr || root.message }
+  const [root, head, ref, remote] = await Promise.all([
+    git(['rev-parse', '--show-toplevel'], { cwd: repoPath, timeout }),
+    git(['rev-parse', 'HEAD'], { cwd: repoPath, timeout }),
+    git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoPath, timeout }),
+    git(['remote', 'get-url', 'origin'], { cwd: repoPath, timeout }),
+  ])
+  if (!root.ok || !head.ok) {
+    return { ok: false, reason: 'not-git', detail: root.stderr || head.stderr || root.message }
+  }
   const toplevel = resolve(root.stdout.trim())
-  if (toplevel !== resolve(repoPath)) return { ok: false, reason: 'not-git', detail: 'package.json must be at the repository root' }
-
-  const head = await git(['rev-parse', 'HEAD'], { cwd: repoPath, timeout })
-  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoPath, timeout })
-  const status = await git(['status', '--porcelain=v1', '-uno'], { cwd: repoPath, timeout })
-  const diff = await git(['diff', 'HEAD', '--'], { cwd: repoPath, timeout })
-  const remote = await git(['remote', 'get-url', 'origin'], { cwd: repoPath, timeout })
-  const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { cwd: repoPath, timeout })
-
-  let ahead = 0
-  let behind = 0
-  let upstreamName
-  if (upstream.ok) {
-    upstreamName = upstream.stdout.trim()
-    const counts = await git(['rev-list', '--left-right', '--count', 'HEAD...@{u}'], { cwd: repoPath, timeout })
-    if (counts.ok) {
-      const [left, right] = counts.stdout.trim().split(/\s+/).map(Number)
-      ahead = Number.isInteger(left) ? left : 0
-      behind = Number.isInteger(right) ? right : 0
-    }
+  if (!(await sameDirectory(toplevel, repoPath))) {
+    return { ok: false, reason: 'not-git', detail: 'the package must be at the repository root' }
   }
 
-  const statusText = status.ok ? status.stdout : ''
-  const dirty = statusText.trim().length > 0
-  const commit = head.ok ? head.stdout.trim() : ''
+  let remoteCommit
+  if (typeof branch === 'string' && branch.length > 0) {
+    const tip = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], { cwd: repoPath, timeout })
+    if (tip.ok) remoteCommit = tip.stdout.trim()
+  }
+
   return {
     ok: true,
     toplevel,
-    commit,
-    branch: branch.ok ? branch.stdout.trim() : '',
-    dirty,
-    dirtyCount: dirty ? statusText.trim().split('\n').length : 0,
-    status: statusText,
-    ahead,
-    behind,
-    upstream: upstreamName,
+    commit: head.stdout.trim(),
+    branch: ref.ok ? ref.stdout.trim() : '',
     remote: remote.ok ? remote.stdout.trim() : '',
-    worktreeHash: worktreeHash({ commit, status: statusText, diff: diff.ok ? diff.stdout : '' }),
-    diffTruncated: !diff.ok,
+    ...(remoteCommit === undefined ? {} : { remoteCommit }),
   }
 }
 
 /**
- * Fetch all remotes without changing the worktree.
- * @param {string} repoPath - Checkout directory.
+ * Update `origin/<branch>` from the remote without touching the worktree.
+ * @param {string} repoPath - Clone directory.
+ * @param {string} branch - Remote branch.
  * @param {number} timeout - Git timeout.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
-export async function fetchRepo(repoPath, timeout) {
-  return git(['fetch', '--prune', '--quiet'], { cwd: repoPath, timeout })
+export async function fetchBranch(repoPath, branch, timeout) {
+  return git(['fetch', '--quiet', '--prune', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
+    cwd: repoPath,
+    timeout,
+  })
 }
 
 /**
- * Fast-forward pull only.
- * @param {string} repoPath - Checkout directory.
+ * Move a managed clone to the fetched tip of a remote branch, discarding
+ * whatever a previous build left behind in its worktree.
+ * @param {string} repoPath - Clone directory.
+ * @param {string} branch - Remote branch.
  * @param {number} timeout - Git timeout.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
-export async function pullRepo(repoPath, timeout) {
-  return git(['pull', '--ff-only', '--quiet'], { cwd: repoPath, timeout })
+export async function checkoutRemote(repoPath, branch, timeout) {
+  return git(['checkout', '--quiet', '--force', '--detach', `origin/${branch}`], { cwd: repoPath, timeout })
+}
+
+/**
+ * The clone directory this installer uses for a git URL.
+ * @param {string} url - Git URL.
+ * @param {string} checkoutRoot - Configured clone root.
+ * @returns {string} Absolute directory.
+ */
+export function cachePath(url, checkoutRoot) {
+  return join(resolve(expandHome(checkoutRoot)), cloneDirectoryName(url))
+}
+
+/**
+ * Whether two remote addresses name the same repository.
+ * @param {string} left - Address A.
+ * @param {string} right - Address B.
+ * @returns {boolean} True when both normalize to the same address.
+ */
+export function sameRemote(left, right) {
+  const normalize = (value) => String(value ?? '').trim()
+    .replace(/^git\+/, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+  const a = normalize(left)
+  return a.length > 0 && a === normalize(right)
 }
 
 /**
@@ -293,8 +331,8 @@ export async function tarballContains(tarball, relativePath, timeout) {
 }
 
 /**
- * Build (optional) and pack a checkout into a new archive directory.
- * @param {{ path: string, buildCommand?: string }} repo - Registered repository.
+ * Build (optional) and pack a managed clone into a new archive directory.
+ * @param {{ dir: string, buildCommand?: string }} repo - Clone with its build command.
  * @param {{ commandTimeoutMs: number, defaultBuildCommand?: string }} settings - Settings.
  * @param {{ archiveRoot: string, directoryName: string }} target - Destination.
  * @returns {Promise<Record<string, any>>} Pack result.
@@ -308,7 +346,7 @@ export async function packRepo(repo, settings, target) {
 
   let buildOutput = ''
   if (buildCommand.length > 0) {
-    const built = await shell(buildCommand, { cwd: repo.path, timeout: settings.commandTimeoutMs })
+    const built = await shell(buildCommand, { cwd: repo.dir, timeout: settings.commandTimeoutMs })
     buildOutput = `${built.stdout}\n${built.stderr}`.trim()
     if (!built.ok) {
       return {
@@ -325,7 +363,7 @@ export async function packRepo(repo, settings, target) {
   const args = ['pack', '--pack-destination', archiveDir]
   if (buildCommand.length > 0) args.push('--ignore-scripts')
   const packed = await run(npm, args, {
-    cwd: repo.path,
+    cwd: repo.dir,
     timeout: settings.commandTimeoutMs,
     env: { npm_config_color: 'false' },
   })

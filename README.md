@@ -1,14 +1,15 @@
 # dk-dsh-installer
 
-本地开发插件的登记、构建、安装与更新检测，集中在一个 DSH 页面里。它替代了原先写在全局 `AGENTS.md` 里的本地插件安装规则。
+把插件仓库登记为远端 git 地址，从远端分支构建并安装到当前 DSH profile，并跟踪远端是否有新提交。它替代了原先写在全局 `AGENTS.md` 里的本地插件安装规则。
 
 ## 它能做什么
 
-- **登记**本地已有的 git checkout，或从 HTTPS/SSH 地址克隆到托管目录。
-- **检测**远端是否有新提交、工作区是否有未提交改动、安装内容是否与当前工作区一致。
-- **安装**：构建 → `npm pack` 到新的时间戳目录 → 交给 DSH 的 `pluginManager.installBundle` 安装。
+- **登记**远端 git 地址（HTTPS/SSH），把仓库克隆缓存到设置中的 `checkoutRoot/<仓库名>`。
+- **检测**远端分支上是否有比已安装 commit 更新的提交、克隆缓存是否缺失、检查是否失败。
+- **安装**：`git fetch` → `git checkout --detach origin/<branch>` → 构建 → `npm pack` 到新的时间戳目录 → 交给 DSH 的 `pluginManager.installBundle` 安装。
+- **只以远端分支为源**：本地开发目录不参与安装。工作区里的未提交改动、未 push 的提交永远不会被装进 profile。
 - **重装同版本**：每次使用新的 tgz 路径，复用官方安装器的 HMR/回滚能力，不依赖软链接。
-- **扫描**当前 profile 里以 `file:` 安装的本地插件，以及常见项目目录里的插件仓库，给出登记建议。
+- **扫描**当前 profile 里以 `file:` 安装的插件，以及常见项目目录里的插件仓库，给出登记建议（优先读取仓库的 origin 地址）。
 
 ## 安装本插件
 
@@ -23,25 +24,26 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 
 ## 使用
 
-1. **登记**：填写本地 checkout 的绝对路径，或填写 git 地址。地址会克隆到设置中的 `checkoutRoot`。
+1. **登记**：填写插件的 git 地址（可选分支，默认 `main`；可选构建命令）。仓库会克隆到设置中的 `checkoutRoot`。重复登记同一包名会被拒绝。
 2. **检查**：默认自动检测——页面打开时执行一次 `git fetch`，页面保持可见时按设置的间隔继续检测（默认 10 分钟；在设置中改为 0 则只在手动点“检查更新”时检测）。更新只提示，不会自动拉取。
 3. **安装**：
-   - 有远端更新时，点 **拉取并安装**：先 `git pull --ff-only`，再构建、打包、安装。
-   - 想重装当前版本时，点 **安装**。
-   - 安装前会检查工作区是否干净、tarball 是否包含 `dsh.bundle.patch`、安装后的 profile 依赖是否指向 tgz。
-4. **卸载**：卸载会调用官方 `pluginManager.removeBundle`；**移出列表**只删除登记，不卸载。
-5. **设置**：归档目录、checkout 目录、扫描目录、超时、默认构建命令和自动检测间隔都可以在页面里修改。
+   - 未安装或远端有新提交时，点 **从远端构建安装**：先 `git fetch` 并切到 `origin/<branch>` 的最新提交，再构建、打包、安装。
+   - 想重装当前远端版本时，点 **重装**。
+   - 安装前会校验克隆的 origin 与登记地址一致、tarball 是否包含 `dsh.bundle.patch`、安装后的 profile 依赖是否指向 tgz。
+4. **卸载**：卸载会调用官方 `pluginManager.removeBundle`；**移出列表**只删除登记，不卸载，也不删除克隆缓存。
+5. **设置**：归档目录、克隆缓存目录（`checkoutRoot`）、扫描目录、超时、默认构建命令和自动检测间隔都可以在页面里修改。
 
 ## 环境要求
 
 - DSH `0.2.2-rc.1` 及以上、`<0.3.0`。
 - Node.js 22.19 及以上。
 - `git`、`npm`、`tar` 在 PATH 或常见 Homebrew 路径下可用。插件会主动解析这些命令的绝对路径。
-- 私有仓库依赖本机已有的 git 凭据/SSH；插件不存储 token。
+- 私有仓库依赖本机已有的 git 凭据/SSH；插件不存储 token，SSH 以 `BatchMode=yes`、`ConnectTimeout=15` 非交互执行。
 
 ## 数据与归档
 
-- 登记表：`$DSH_HOME/dk-dsh-installer/registry.json`（默认 `~/.dsh/dk-dsh-installer/registry.json`），原子写入。
+- 登记表：`$DSH_HOME/dk-dsh-installer/registry.json`（默认 `~/.dsh/dk-dsh-installer/registry.json`），原子写入。旧版（version 1，按本地路径登记）读入时迁移为按 URL 登记；缺少 git 地址的条目会显示为检查失败，需要重新登记。
+- 克隆缓存：`<checkoutRoot>/<仓库名>`，可随时删除；缺失时检查会提示“缓存缺失”，安装会自动重新克隆。
 - 每次安装的 tgz：`<archiveRoot>/<包名>-<时间戳>/`，默认在 `~/Documents/deepseek-harness/.plugin-packages/`。
 - 插件不会删除旧归档，方便回滚；需要时请手动清理。
 
@@ -55,9 +57,9 @@ npm run check   # 语法检查 + node:test
 
 ## 限制
 
-- 只管理 git 仓库；非 git 目录可以登记，但不会检测远端更新。
+- 只安装远端分支的内容；本地检出的工作区改动不参与安装，这是有意为之。
+- 只管理带 git 地址的插件；没有地址的登记条目无法检查，也无法安装。
 - 更新动作需要手动确认，不提供自动拉取；自动检测只在页面打开且可见时运行，页面关闭后停止。
-- 不接受非 `http(s)`/`ssh`/`git` 的仓库地址。
 - 不能管理本插件自身，也不能跨 profile 操作。
 - 构建命令由用户提供，插件不推断项目该用什么构建工具。
 - 页面按钮调用的是 Host 路由；Host 路由再调用官方 `pluginManager`，安装失败会回滚 profile 的 `package.json` 和锁文件。

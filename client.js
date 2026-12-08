@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const messages = {
       en: {
         title: 'Local plugin installer',
-        subtitle: 'Built packages only. The installer never links a source checkout into the profile.',
+        subtitle: 'Builds and installs from the remote branch. Local working trees are never installed.',
         loading: 'Loading…',
         loadFailed: 'Could not load the installer registry.',
         retry: 'Retry',
@@ -20,13 +20,13 @@ window.__ModuleLoader__.load({
         checkAll: 'Check for updates',
         checking: 'Checking…',
         addRepo: 'Register a repository',
-        addRepoTitle: 'Register a local plugin repository',
-        pathLabel: 'Local checkout',
-        pathHint: 'Absolute path. The package.json must be at the git repository root.',
-        urlLabel: 'Git URL (used when no local checkout exists)',
-        urlHint: 'The repository is cloned into the checkout directory below.',
+        addRepoTitle: 'Register a plugin repository',
+        urlLabel: 'Git URL',
+        urlHint: 'HTTPS or SSH. The repository is cloned into the cache once, then every install builds its remote branch.',
+        branchLabel: 'Branch',
+        branchHint: 'Remote branch to build from. Defaults to main.',
         buildLabel: 'Build command (optional)',
-        buildHint: 'Run in the checkout before npm pack, for example pnpm build. Leave empty when the package has no build step.',
+        buildHint: 'Run inside the clone before npm pack, for example pnpm build. Leave empty when the package has no build step.',
         register: 'Register',
         registering: 'Registering…',
         cancel: 'Cancel',
@@ -34,36 +34,32 @@ window.__ModuleLoader__.load({
         scanning: 'Scanning…',
         scanTitle: 'Installed local packages',
         scanEmpty: 'No file: dependencies were found in this profile.',
-        scanFound: 'Found {n} local package(s) that are not registered yet.',
-        scanNoCheckout: 'No matching checkout was found. Register its path manually.',
-        scanAdd: 'Register this checkout',
+        scanFound: 'Found {n} package(s) that are not registered yet.',
+        scanNoCheckout: 'No remote URL was found. Register the git URL manually.',
+        scanAdd: 'Register this repository',
         settings: 'Settings',
         settingsTitle: 'Installer settings',
         archiveRoot: 'Tarball archive directory',
-        checkoutRoot: 'Clone directory',
+        checkoutRoot: 'Clone cache directory',
         scanRoots: 'Scan roots (one per line)',
         gitTimeout: 'Git timeout (ms)',
         commandTimeout: 'Build/pack timeout (ms)',
         defaultBuild: 'Default build command',
         autoCheck: 'Auto-check interval (minutes)',
-        autoCheckHint: '0 disables it. The page checks when it opens and while it stays visible; updates are still never pulled automatically.',
+        autoCheckHint: '0 disables it. The page checks when it opens and while it stays visible; nothing is installed automatically.',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Settings saved.',
         repos: 'Repositories',
         statUpdates: 'Updates',
-        statChanges: 'Local changes',
+        statErrors: 'Errors',
         statMissing: 'Not installed',
         emptyTitle: 'No repositories registered',
-        emptyBody: 'Register a local checkout or a git URL. The installer reads the package name, then builds and installs through the official plugin manager.',
+        emptyBody: 'Register a git URL. The installer clones it into the cache, reads the package name, then builds the remote branch and installs it through the official plugin manager.',
         statusCurrent: 'Up to date',
         statusRemoteAhead: 'Remote update',
-        statusLocalAhead: 'Local commits',
-        statusDiverged: 'Diverged',
-        statusDirty: 'Dirty worktree',
-        statusLocalChanges: 'Uninstalled changes',
         statusNotInstalled: 'Not installed',
-        statusMissing: 'Checkout missing',
+        statusMissing: 'Clone cache missing',
         statusError: 'Error',
         branch: 'Branch',
         checked: 'Checked',
@@ -72,21 +68,16 @@ window.__ModuleLoader__.load({
         notInstalled: 'Not installed yet',
         version: 'Version',
         commit: 'Commit',
-        install: 'Install current checkout',
+        install: 'Build and install',
         installing: 'Installing…',
-        pullInstall: 'Pull and install',
-        pullHint: 'Fetches with --ff-only, then builds and installs. Blocked while the worktree is dirty.',
         uninstall: 'Uninstall',
         uninstalling: 'Uninstalling…',
         remove: 'Remove from list',
         removeTitle: 'Remove this repository from the list?',
-        removeBody: 'This only removes the registry entry. The installed plugin and the checkout are left alone.',
+        removeBody: 'This only removes the registry entry. The installed plugin and the clone cache are left alone.',
         uninstallTitle: 'Uninstall this plugin?',
-        uninstallBody: 'The package is removed from the current profile through the plugin manager. The checkout and tarball archives are kept.',
-        allowDirty: 'Allow a dirty worktree',
-        dirtyHint: 'The checkout has uncommitted changes. Enable this only when those changes are the ones you want to install.',
-        updateHint: 'The remote branch has {n} new commit(s).',
-        localChangesHint: 'The current checkout differs from the installed package.',
+        uninstallBody: 'The package is removed from the current profile through the plugin manager. The clone cache and tarball archives are kept.',
+        updateHint: 'The remote branch moved past the installed commit. Rebuild and install to pick it up.',
         error: 'Error',
         requestFailed: 'The request failed.',
         reasonInvalidRequest: 'The request was invalid.',
@@ -94,9 +85,9 @@ window.__ModuleLoader__.load({
         reasonBodyTooLarge: 'The request body is too large.',
         reasonMethodNotAllowed: 'That method is not allowed.',
         reasonNotFound: 'The repository was not found.',
-        reasonMissingPath: 'The checkout path does not exist.',
-        reasonNotDirectory: 'The checkout path is not a directory.',
-        reasonNotGit: 'The checkout is not a git repository root.',
+        reasonMissingPath: 'The clone cache does not exist.',
+        reasonNotDirectory: 'The clone cache path is not a directory.',
+        reasonNotGit: 'The clone cache is not a git repository root.',
         reasonNoManifest: 'No package.json was found at the repository root.',
         reasonNotBundle: 'The package does not declare a dsh.bundle.patch file.',
         reasonDuplicate: 'This package is already registered.',
@@ -106,14 +97,16 @@ window.__ModuleLoader__.load({
         reasonBuildFailed: 'The build command failed.',
         reasonPackFailed: 'npm pack failed.',
         reasonManifestMismatch: 'The packed package does not match the registered package.',
-        reasonDirtyWorktree: 'The worktree has uncommitted changes. Enable “Allow a dirty worktree” or commit them first.',
-        reasonPullFailed: 'The fast-forward pull failed.',
         reasonAlreadyInstalled: 'The package is already installed.',
         reasonInvalidSettings: 'The settings are invalid.',
         reasonProfileMissing: 'The current profile directory could not be read.',
         reasonGitUnavailable: 'Git is not available on this machine.',
         reasonNpmUnavailable: 'npm is not available on this machine.',
         reasonCloneFailed: 'The git clone failed.',
+        reasonFetchFailed: 'Fetching the remote branch failed.',
+        reasonBranchMissing: 'The remote branch could not be checked out.',
+        reasonCloneMismatch: 'The clone cache belongs to a different repository.',
+        reasonNoRemoteUrl: 'This entry has no git URL. Register it again with its URL.',
         reasonBusy: 'Another operation is already running for this repository.',
         reasonTimeout: 'The command timed out.',
         reasonOperationError: 'The operation failed.',
@@ -136,12 +129,12 @@ window.__ModuleLoader__.load({
         remote: 'Remote',
         buildCommand: 'Build command',
         noBuild: 'No build command',
-        dirty: 'Dirty',
-        clean: 'Clean',
+        reinstall: 'Rebuild and install',
+        missingHint: 'The clone cache is missing. Installing clones it again first.',
       },
       zh: {
         title: '本地插件安装器',
-        subtitle: '只安装打包产物，不会把源码目录软链进 profile。',
+        subtitle: '从远端分支构建安装，不读取本地开发目录。',
         loading: '加载中…',
         loadFailed: '无法读取安装器注册表。',
         retry: '重试',
@@ -149,13 +142,13 @@ window.__ModuleLoader__.load({
         checkAll: '检查更新',
         checking: '检查中…',
         addRepo: '登记仓库',
-        addRepoTitle: '登记本地插件仓库',
-        pathLabel: '本地检出目录',
-        pathHint: '绝对路径。package.json 必须位于 git 仓库根目录。',
-        urlLabel: 'Git 地址（没有本地检出时使用）',
-        urlHint: '仓库会被克隆到下面的克隆目录。',
+        addRepoTitle: '登记插件仓库',
+        urlLabel: 'Git 地址',
+        urlHint: '支持 HTTPS 或 SSH。首次登记时克隆到缓存目录，之后每次安装都从远端分支构建。',
+        branchLabel: '分支',
+        branchHint: '从哪个远端分支构建安装，默认 main。',
         buildLabel: '构建命令（可选）',
-        buildHint: '在 npm pack 之前于检出目录执行，例如 pnpm build。没有构建步骤时留空。',
+        buildHint: '在克隆目录内、npm pack 之前执行，例如 pnpm build。没有构建步骤时留空。',
         register: '登记',
         registering: '登记中…',
         cancel: '取消',
@@ -163,36 +156,32 @@ window.__ModuleLoader__.load({
         scanning: '扫描中…',
         scanTitle: '已安装的本地包',
         scanEmpty: '当前 profile 中没有找到 file: 本地依赖。',
-        scanFound: '找到 {n} 个尚未登记的本地包。',
-        scanNoCheckout: '没有找到对应检出目录，请手动登记路径。',
-        scanAdd: '登记这个检出目录',
+        scanFound: '找到 {n} 个尚未登记的包。',
+        scanNoCheckout: '没有找到远端地址，请手动登记 Git 地址。',
+        scanAdd: '登记这个仓库',
         settings: '设置',
         settingsTitle: '安装器设置',
         archiveRoot: '压缩包归档目录',
-        checkoutRoot: '克隆目录',
+        checkoutRoot: '克隆缓存目录',
         scanRoots: '扫描根目录（每行一个）',
         gitTimeout: 'Git 超时（毫秒）',
         commandTimeout: '构建/打包超时（毫秒）',
         defaultBuild: '默认构建命令',
         autoCheck: '自动检测间隔（分钟）',
-        autoCheckHint: '0 表示关闭。打开页面时检测一次，之后页面可见时按此间隔检测；只提示更新，不会自动拉取。',
+        autoCheckHint: '0 表示关闭。打开页面时检测一次，之后页面可见时按此间隔检测；不会自动安装。',
         save: '保存',
         saving: '保存中…',
         saved: '设置已保存。',
         repos: '仓库',
         statUpdates: '可更新',
-        statChanges: '本地改动',
+        statErrors: '错误',
         statMissing: '未安装',
         emptyTitle: '还没有登记仓库',
-        emptyBody: '登记本地检出目录或 Git 地址。安装器会读取包名，再通过官方插件管理器构建并安装。',
+        emptyBody: '登记一个 Git 地址。安装器会克隆到缓存、读取包名，再从远端分支构建并通过官方插件管理器安装。',
         statusCurrent: '已是最新',
         statusRemoteAhead: '远端有更新',
-        statusLocalAhead: '本地新提交',
-        statusDiverged: '已分叉',
-        statusDirty: '工作区有改动',
-        statusLocalChanges: '改动未安装',
         statusNotInstalled: '未安装',
-        statusMissing: '检出目录不存在',
+        statusMissing: '克隆缓存不存在',
         statusError: '错误',
         branch: '分支',
         checked: '检查时间',
@@ -201,21 +190,16 @@ window.__ModuleLoader__.load({
         notInstalled: '尚未安装',
         version: '版本',
         commit: '提交',
-        install: '安装当前检出',
+        install: '从远端构建安装',
         installing: '安装中…',
-        pullInstall: '拉取并安装',
-        pullHint: '以 --ff-only 拉取，然后构建并安装。工作区有改动时不可用。',
         uninstall: '卸载',
         uninstalling: '卸载中…',
         remove: '移出列表',
         removeTitle: '把这个仓库移出列表？',
-        removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除检出目录。',
+        removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除克隆缓存。',
         uninstallTitle: '卸载这个插件？',
-        uninstallBody: '将通过插件管理器从当前 profile 移除该包。检出目录和归档都会保留。',
-        allowDirty: '允许工作区有改动',
-        dirtyHint: '检出目录有未提交改动。只有确认要安装这些改动时才勾选。',
-        updateHint: '远端分支有 {n} 个新提交。',
-        localChangesHint: '当前检出与已安装的包不一致。',
+        uninstallBody: '将通过插件管理器从当前 profile 移除该包。克隆缓存和归档都会保留。',
+        updateHint: '远端分支已有新提交，重新构建安装即可更新。',
         error: '错误',
         requestFailed: '请求失败。',
         reasonInvalidRequest: '请求格式不正确。',
@@ -223,9 +207,9 @@ window.__ModuleLoader__.load({
         reasonBodyTooLarge: '请求体过大。',
         reasonMethodNotAllowed: '不允许该请求方法。',
         reasonNotFound: '没有找到该仓库。',
-        reasonMissingPath: '检出目录不存在。',
-        reasonNotDirectory: '检出路径不是目录。',
-        reasonNotGit: '检出目录不是 git 仓库根目录。',
+        reasonMissingPath: '克隆缓存不存在。',
+        reasonNotDirectory: '克隆缓存路径不是目录。',
+        reasonNotGit: '克隆缓存不是 git 仓库根目录。',
         reasonNoManifest: '仓库根目录没有 package.json。',
         reasonNotBundle: '包没有声明 dsh.bundle.patch。',
         reasonDuplicate: '这个包已经登记过了。',
@@ -235,14 +219,16 @@ window.__ModuleLoader__.load({
         reasonBuildFailed: '构建命令执行失败。',
         reasonPackFailed: 'npm pack 执行失败。',
         reasonManifestMismatch: '打包产物与登记的包不一致。',
-        reasonDirtyWorktree: '工作区有未提交改动。请勾选“允许工作区有改动”，或先提交。',
-        reasonPullFailed: '快进拉取失败。',
         reasonAlreadyInstalled: '这个包已经安装。',
         reasonInvalidSettings: '设置不合法。',
         reasonProfileMissing: '无法读取当前 profile 目录。',
         reasonGitUnavailable: '本机没有可用的 git。',
         reasonNpmUnavailable: '本机没有可用的 npm。',
         reasonCloneFailed: 'git clone 失败。',
+        reasonFetchFailed: '拉取远端分支失败。',
+        reasonBranchMissing: '无法检出远端分支。',
+        reasonCloneMismatch: '缓存克隆指向另一个仓库。',
+        reasonNoRemoteUrl: '这条记录没有 Git 地址，请用地址重新登记。',
         reasonBusy: '这个仓库已有操作在执行。',
         reasonTimeout: '命令超时。',
         reasonOperationError: '操作失败。',
@@ -265,8 +251,8 @@ window.__ModuleLoader__.load({
         remote: '远端',
         buildCommand: '构建命令',
         noBuild: '无构建命令',
-        dirty: '有改动',
-        clean: '干净',
+        reinstall: '重新构建安装',
+        missingHint: '缓存克隆不存在，安装时会先重新克隆。',
       },
     }
 
@@ -384,13 +370,9 @@ window.__ModuleLoader__.load({
 
     const STATUS_META = {
       current: { key: 'statusCurrent', tone: 'ok' },
-      'remote-ahead': { key: 'statusRemoteAhead', tone: 'update' },
-      'local-ahead': { key: 'statusLocalAhead', tone: 'warn' },
-      diverged: { key: 'statusDiverged', tone: 'danger' },
-      dirty: { key: 'statusDirty', tone: 'warn' },
-      'local-changes': { key: 'statusLocalChanges', tone: 'warn' },
+      'update-available': { key: 'statusRemoteAhead', tone: 'update' },
       'not-installed': { key: 'statusNotInstalled', tone: 'muted' },
-      missing: { key: 'statusMissing', tone: 'danger' },
+      missing: { key: 'statusMissing', tone: 'warn' },
       error: { key: 'statusError', tone: 'danger' },
     }
 
@@ -413,8 +395,10 @@ window.__ModuleLoader__.load({
       'build-failed': 'reasonBuildFailed',
       'pack-failed': 'reasonPackFailed',
       'manifest-mismatch': 'reasonManifestMismatch',
-      'dirty-worktree': 'reasonDirtyWorktree',
-      'pull-failed': 'reasonPullFailed',
+      'fetch-failed': 'reasonFetchFailed',
+      'branch-missing': 'reasonBranchMissing',
+      'clone-mismatch': 'reasonCloneMismatch',
+      'no-remote-url': 'reasonNoRemoteUrl',
       'already-installed': 'reasonAlreadyInstalled',
       'invalid-settings': 'reasonInvalidSettings',
       'profile-missing': 'reasonProfileMissing',
@@ -483,17 +467,14 @@ window.__ModuleLoader__.load({
       tr,
       reasonText,
       busy,
-      allowDirty,
-      onToggleDirty,
       onInstall,
       onUninstall,
       onRemove,
     }) {
       const flags = repo.flags ?? {}
       const installed = repo.installed === true
-      const dirty = repo.dirty === true
       const hasUpdate = flags.hasUpdate === true
-      const canInstall = flags.canInstall === true && (!dirty || allowDirty) && !busy
+      const canInstall = flags.canInstall === true && !busy
       const lastInstall = repo.lastInstall
       return h('article', { className: 'dki-card' },
         h('div', { className: 'dki-card-head' },
@@ -520,19 +501,18 @@ window.__ModuleLoader__.load({
           repo.commit !== undefined && repo.commit.length > 0
             ? h('span', null, `${tr('commit')}: `, h('strong', null, shortCommit(repo.commit)))
             : null),
-        h('div', { className: 'dki-path' }, h('code', null, repo.path)),
+        repo.dir !== undefined && repo.dir.length > 0
+          ? h('div', { className: 'dki-path' }, h('code', null, repo.dir))
+          : null,
         repo.url !== undefined && repo.url.length > 0
           ? h('div', { className: 'dki-remote' }, `${tr('remote')}: `, h('code', null, repo.url))
           : null,
 
-        dirty
-          ? h('div', { className: 'dki-note dki-note-warn' }, `${tr('dirty')} (${repo.dirtyCount ?? 0}) — ${tr('dirtyHint')}`)
-          : null,
         hasUpdate
-          ? h('div', { className: 'dki-note dki-note-info' }, bulletCount(tr('updateHint'), repo.behind ?? 0))
+          ? h('div', { className: 'dki-note dki-note-info' }, tr('updateHint'))
           : null,
-        repo.sourceChanged === true
-          ? h('div', { className: 'dki-note dki-note-info' }, tr('localChangesHint'))
+        repo.status === 'missing'
+          ? h('div', { className: 'dki-note dki-note-warn' }, tr('missingHint'))
           : null,
         repo.fetchError !== undefined
           ? h('div', { className: 'dki-note dki-note-error' }, `${tr('error')}: ${repo.fetchError}`)
@@ -560,32 +540,14 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'dki-install-note' }, tr('notInstalled')),
 
         h('div', { className: 'dki-card-foot' },
-          dirty
-            ? h('label', { className: 'dki-check' },
-              h('input', {
-                type: 'checkbox',
-                checked: allowDirty,
-                disabled: busy,
-                onChange: (event) => onToggleDirty(event.target.checked),
-              }),
-              tr('allowDirty'))
-            : h('span', { className: 'dki-muted' }, repo.buildCommand ? `${tr('buildCommand')}: ${repo.buildCommand}` : tr('noBuild')),
+          h('span', { className: 'dki-muted' }, repo.buildCommand ? `${tr('buildCommand')}: ${repo.buildCommand}` : tr('noBuild')),
           h('div', { className: 'dki-actions' },
-            hasUpdate
-              ? h('button', {
-                type: 'button',
-                className: 'dki-btn dki-btn-primary',
-                disabled: busy || flags.canPull !== true,
-                title: tr('pullHint'),
-                onClick: onInstall.bind(null, true),
-              }, busy ? tr('installing') : tr('pullInstall'))
-              : null,
             h('button', {
               type: 'button',
-              className: `dki-btn${hasUpdate ? '' : ' dki-btn-primary'}`,
+              className: 'dki-btn dki-btn-primary',
               disabled: !canInstall,
-              onClick: onInstall.bind(null, false),
-            }, busy ? tr('installing') : tr('install')))))
+              onClick: onInstall,
+            }, busy ? tr('installing') : installed ? tr('reinstall') : tr('install')))))
     }
 
     function InstallerPanel({ tr }) {
@@ -597,8 +559,8 @@ window.__ModuleLoader__.load({
       const [busyId, setBusyId] = useState(null)
       const [formOpen, setFormOpen] = useState(false)
       const [formError, setFormError] = useState(null)
-      const [pathValue, setPathValue] = useState('')
       const [urlValue, setUrlValue] = useState('')
+      const [branchValue, setBranchValue] = useState('main')
       const [buildValue, setBuildValue] = useState('')
       const [scanning, setScanning] = useState(false)
       const [suggestions, setSuggestions] = useState(null)
@@ -606,7 +568,6 @@ window.__ModuleLoader__.load({
       const [settingsDraft, setSettingsDraft] = useState(null)
       const [scanRootsText, setScanRootsText] = useState('')
       const [savingSettings, setSavingSettings] = useState(false)
-      const [dirtyAllowed, setDirtyAllowed] = useState({})
       const [confirm, setConfirm] = useState(null)
 
       const reasonText = useCallback((reason) => {
@@ -747,8 +708,8 @@ window.__ModuleLoader__.load({
           await post('register', payload)
           setFormOpen(false)
           setFormError(null)
-          setPathValue('')
           setUrlValue('')
+          setBranchValue('main')
           setBuildValue('')
           setSuggestions(null)
           await reloadAfter()
@@ -764,12 +725,12 @@ window.__ModuleLoader__.load({
 
       const submitForm = useCallback((event) => {
         event.preventDefault()
-        if (pathValue.trim().length === 0 && urlValue.trim().length === 0) {
-          setFormError(tr('pathLabel'))
+        if (urlValue.trim().length === 0) {
+          setFormError(tr('urlLabel'))
           return
         }
-        void register({ path: pathValue, url: urlValue, buildCommand: buildValue }, true)
-      }, [buildValue, pathValue, register, tr, urlValue])
+        void register({ url: urlValue, branch: branchValue, buildCommand: buildValue }, true)
+      }, [branchValue, buildValue, register, tr, urlValue])
 
       const scan = useCallback(async () => {
         setScanning(true)
@@ -807,16 +768,11 @@ window.__ModuleLoader__.load({
         }
       }, [notify, post, reloadAfter, scanRootsText, settingsDraft, tr])
 
-      const install = useCallback(async (repo, pull) => {
+      const install = useCallback(async (repo) => {
         setBusyId(repo.id)
         setNotice(null)
         try {
-          const result = await post('install', {
-            id: repo.id,
-            pull,
-            allowDirty: dirtyAllowed[repo.id] === true,
-          })
-          setDirtyAllowed((current) => ({ ...current, [repo.id]: false }))
+          const result = await post('install', { id: repo.id })
           await reloadAfter()
           const application = result?.result?.application
           if (application === 'restart-required') notify(tr('applicationRestart'))
@@ -826,7 +782,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusyId(null)
         }
-      }, [dirtyAllowed, notify, post, reloadAfter, tr])
+      }, [notify, post, reloadAfter, tr])
 
       const uninstall = useCallback(async (repo) => {
         setBusyId(repo.id)
@@ -880,7 +836,7 @@ window.__ModuleLoader__.load({
       reposRef.current = repos
       busyRef.current = busyId
       const updates = repos.filter((repo) => repo.flags?.hasUpdate === true).length
-      const changes = repos.filter((repo) => repo.dirty === true || repo.sourceChanged === true).length
+      const errors = repos.filter((repo) => repo.status === 'error').length
       const missing = repos.filter((repo) => repo.installed !== true).length
       const profileName = data?.profile?.name ?? ''
 
@@ -924,7 +880,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dki-stats' },
             h('div', { className: 'dki-stat' }, h('span', { className: 'dki-stat-value' }, String(repos.length)), h('span', { className: 'dki-stat-label' }, tr('repos'))),
             h('div', { className: 'dki-stat' }, h('span', { className: 'dki-stat-value' }, String(updates)), h('span', { className: 'dki-stat-label' }, tr('statUpdates'))),
-            h('div', { className: 'dki-stat' }, h('span', { className: 'dki-stat-value' }, String(changes)), h('span', { className: 'dki-stat-label' }, tr('statChanges'))),
+            h('div', { className: 'dki-stat' }, h('span', { className: 'dki-stat-value' }, String(errors)), h('span', { className: 'dki-stat-label' }, tr('statErrors'))),
             h('div', { className: 'dki-stat' }, h('span', { className: 'dki-stat-value' }, String(missing)), h('span', { className: 'dki-stat-label' }, tr('statMissing')))),
 
           settingsOpen
@@ -1002,19 +958,19 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: () => setFormOpen(false) }, tr('cancel'))),
               h('form', { onSubmit: submitForm },
                 h('div', { className: 'dki-form-grid' },
-                  h(Field, { label: tr('pathLabel'), hint: tr('pathHint') },
-                    h('input', {
-                      className: 'dki-input',
-                      value: pathValue,
-                      placeholder: '~/Project/my-plugin',
-                      onChange: (event) => setPathValue(event.target.value),
-                    })),
-                  h(Field, { label: tr('urlLabel'), hint: tr('urlHint') },
+                  h(Field, { label: tr('urlLabel'), hint: tr('urlHint'), wide: true },
                     h('input', {
                       className: 'dki-input',
                       value: urlValue,
                       placeholder: 'https://github.com/owner/plugin.git',
                       onChange: (event) => setUrlValue(event.target.value),
+                    })),
+                  h(Field, { label: tr('branchLabel'), hint: tr('branchHint'), wide: true },
+                    h('input', {
+                      className: 'dki-input',
+                      value: branchValue,
+                      placeholder: 'main',
+                      onChange: (event) => setBranchValue(event.target.value),
                     })),
                   h(Field, { label: tr('buildLabel'), hint: tr('buildHint'), wide: true },
                     h('input', {
@@ -1063,7 +1019,7 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       className: 'dki-btn dki-btn-primary',
                       disabled: busyId === 'register',
-                      onClick: () => { void register({ path: suggestion.checkout, buildCommand: '' }, false) },
+                      onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, false) },
                     }, busyId === 'register' ? tr('registering') : tr('scanAdd'))
                     : null))))
             : null,
@@ -1087,9 +1043,7 @@ window.__ModuleLoader__.load({
                     tr,
                     reasonText,
                     busy: busyId === repo.id,
-                    allowDirty: dirtyAllowed[repo.id] === true,
-                    onToggleDirty: (checked) => setDirtyAllowed((current) => ({ ...current, [repo.id]: checked })),
-                    onInstall: (pull) => { void install(repo, pull) },
+                    onInstall: () => { void install(repo) },
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
                   })))),

@@ -23,13 +23,13 @@ function git(repo, ...args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
 }
 
-test('registers, installs, and uninstalls a built plugin tarball', async () => {
+test('installs only the remote branch and reports updates', async () => {
   const base = await mkdtemp(join(tmpdir(), 'dki-operations-'))
   const home = join(base, 'home')
   const profile = join(home, 'profiles', 'desktop')
   const repo = join(base, 'repo')
   const archive = join(base, 'archive')
-  const checkouts = join(base, 'checkouts')
+  const clones = join(base, 'clones')
   cleanups.push(() => rm(base, { recursive: true, force: true }))
 
   await mkdir(profile, { recursive: true })
@@ -44,7 +44,7 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
   }, null, 2))
   await writeFile(join(repo, 'cordis.patch.yml'), "- insert:\n    - id: demo-plugin\n      name: 'demo-plugin'\n")
   await writeFile(join(repo, 'index.js'), 'export function apply() {}\n')
-  git(repo, 'init', '-q')
+  git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'config', 'user.email', 'test@example.com')
   git(repo, 'config', 'user.name', 'Test')
   git(repo, 'add', '.')
@@ -96,7 +96,7 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
 
   await assert.rejects(operations.settings({
     archiveRoot: archive,
-    checkoutRoot: checkouts,
+    checkoutRoot: clones,
     scanRoots: [base],
     gitTimeoutMs: 20000,
     commandTimeoutMs: 60000,
@@ -105,16 +105,25 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
 
   await operations.settings({
     archiveRoot: archive,
-    checkoutRoot: checkouts,
+    checkoutRoot: clones,
     scanRoots: [base],
     gitTimeoutMs: 20000,
     commandTimeoutMs: 60000,
     defaultBuildCommand: '',
   })
 
-  const registered = await operations.register({ path: repo })
+  await assert.rejects(operations.register({}), (error) => error?.code === 'invalid-request')
+
+  const registered = await operations.register({ url: repo })
   assert.equal(registered.repo.packageName, 'demo-plugin')
   assert.equal(registered.repo.status, 'not-installed')
+  assert.equal(registered.repo.url, repo)
+  assert.equal(registered.repo.branch, 'main')
+  assert.ok(registered.repo.dir.startsWith(clones))
+  await assert.rejects(operations.register({ url: repo }), (error) => error?.code === 'duplicate')
+
+  // An uncommitted edit in the source repository must never reach the tarball.
+  await writeFile(join(repo, 'index.js'), 'export const localOnly = true\n')
 
   const installed = await operations.install(registered.repo.id)
   assert.equal(calls[0].operation, 'install')
@@ -123,7 +132,29 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
   assert.equal(installed.repo.status, 'current')
   assert.equal(installed.install.version, '0.0.1')
   assert.equal(installed.install.application, 'applied')
+  assert.equal(installed.install.commit, git(repo, 'rev-parse', 'HEAD'))
   assert.ok(installed.install.tarball.startsWith(archive))
+  const packedSource = execFileSync('tar', ['-xOf', installed.install.tarball, 'package/index.js'], { encoding: 'utf8' })
+  assert.equal(packedSource.trim(), 'export function apply() {}')
+
+  await writeFile(join(repo, 'package.json'), JSON.stringify({
+    name: 'demo-plugin',
+    version: '0.0.2',
+    private: true,
+    type: 'module',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }, null, 2))
+  git(repo, 'add', 'package.json')
+  git(repo, 'commit', '-q', '-m', 'bump')
+
+  const checked = await operations.checkAll()
+  assert.equal(checked.repos[0].status, 'update-available')
+  assert.equal(checked.repos[0].flags.hasUpdate, true)
+  assert.equal(checked.repos[0].lastCheck.hasUpdate, true)
+
+  const reinstalled = await operations.install(registered.repo.id)
+  assert.equal(reinstalled.install.version, '0.0.2')
+  assert.equal(reinstalled.repo.status, 'current')
 
   const listed = await operations.list()
   assert.equal(listed.repos[0].installed, true)
@@ -131,7 +162,8 @@ test('registers, installs, and uninstalls a built plugin tarball', async () => {
   assert.equal(listed.settings.autoCheckMinutes, 10)
 
   const uninstalled = await operations.uninstall(registered.repo.id)
-  assert.equal(calls[1].operation, 'remove')
+  assert.equal(calls[2].operation, 'remove')
   assert.equal(uninstalled.stillInstalled, false)
   assert.equal(uninstalled.repo.installed, false)
+  assert.equal(uninstalled.repo.status, 'not-installed')
 })
