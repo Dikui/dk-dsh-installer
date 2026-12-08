@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
 import { apply, ROUTE_BASE } from '../index.js'
 import { createOperations } from '../src/operations.js'
 
@@ -10,7 +11,9 @@ const commit = '1234567890abcdef1234567890abcdef12345678'
 const name = 'dk-dsh-installer'
 const runningVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version
 const refUrl = 'https://api.github.com/repos/Dikui/dk-dsh-installer/git/ref/heads/main'
-const manifestUrl = (sha) => `https://raw.githubusercontent.com/Dikui/dk-dsh-installer/${sha}/package.json`
+// The manifest is read through GitHub's contents API at the checked commit.
+const manifestUrl = (sha) => `https://api.github.com/repos/Dikui/dk-dsh-installer/contents/package.json?ref=${sha}`
+const contents = (value) => ({ content: Buffer.from(JSON.stringify(value)).toString('base64'), encoding: 'base64' })
 const ref = (sha) => ({ ref: 'refs/heads/main', object: { sha, type: 'commit' } })
 const manifest = (version) => ({ name, version, dsh: { bundle: { patch: './cordis.patch.yml' } } })
 
@@ -22,7 +25,19 @@ async function tempProfile(t) {
   return dir
 }
 
-async function fixture(t, { repos = [] } = {}) {
+// Build a real npm-compatible tarball so the installer validates its manifest.
+async function installerTarball(t, version = '90.0.0') {
+  const root = await mkdtemp(join(tmpdir(), 'dki-installer-tgz-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'package'), { recursive: true })
+  await writeFile(join(root, 'package', 'package.json'), JSON.stringify(manifest(version), null, 2))
+  await writeFile(join(root, 'package', 'cordis.patch.yml'), '')
+  const path = join(root, `${name}-${version}.tgz`)
+  execFileSync('tar', ['-czf', path, '-C', root, 'package'])
+  return path
+}
+
+async function fixture(t, { repos = [], settings = {}, tarball } = {}) {
   const profile = await tempProfile(t)
   const requests = []
   const calls = []
@@ -30,10 +45,14 @@ async function fixture(t, { repos = [] } = {}) {
   // Fake GitHub's fixed endpoints and DSH's profile mutation service; no live requests or installs.
   const fetchInstaller = async (url, options) => {
     requests.push(url)
+    if (tarball !== undefined && url === tarball.url) {
+      assert.equal(options.redirect, 'follow')
+      return new Response(await readFile(tarball.path))
+    }
     assert.equal(options.redirect, 'error')
     assert.ok(options.signal instanceof AbortSignal)
     if (url === refUrl) return Response.json(ref(upstream.commit))
-    if (url === manifestUrl(upstream.commit)) return Response.json(upstream.manifest)
+    if (url === manifestUrl(upstream.commit)) return Response.json(contents(upstream.manifest))
     throw new Error(`Unexpected URL: ${url}`)
   }
   const manager = {
@@ -43,7 +62,11 @@ async function fixture(t, { repos = [] } = {}) {
     },
   }
   const ctx = { get: (service) => service === 'pluginManager' ? manager : undefined }
-  const store = { repos: () => repos, settings: () => ({ gitTimeoutMs: 5000 }) }
+  const archiveRoot = join(profile, 'archive')
+  const store = {
+    repos: () => repos,
+    settings: () => ({ gitTimeoutMs: 5000, commandTimeoutMs: 60000, archiveRoot, ...settings }),
+  }
   const create = () => createOperations(ctx, store, { fetchInstaller })
   return { operations: create(), requests, calls, upstream, manager, create, profile }
 }
@@ -63,6 +86,40 @@ test('only an explicit Installer update installs the version checked at the offi
     options: { expected: { name, version: '90.0.0' }, enabled: true },
   }])
   assert.deepEqual(requests, [refUrl, manifestUrl(commit)], 'a click never looks up a different tip')
+})
+
+// Small spec: a configured tarball URL replaces the GitHub clone as the install source.
+test('the Installer can install from a configured tarball URL', async (t) => {
+  const path = await installerTarball(t)
+  const { operations, requests, calls } = await fixture(t, {
+    settings: { installerTarball: 'https://mirror.example.com/dk-dsh-installer-90.0.0.tgz' },
+    tarball: { path, url: 'https://mirror.example.com/dk-dsh-installer-90.0.0.tgz' },
+  })
+  await operations.checkInstaller()
+  await operations.updateInstaller(commit)
+  assert.deepEqual(requests, [refUrl, manifestUrl(commit), 'https://mirror.example.com/dk-dsh-installer-90.0.0.tgz'])
+  assert.match(calls[0].spec, /^file:.*dk-dsh-installer-90\.0\.0\.tgz$/)
+  assert.deepEqual(calls[0].options.expected, { name, version: '90.0.0' })
+})
+
+// Small spec: a local .tgz is validated in place and handed to the plugin manager.
+test('the Installer can install from a local tarball without git metadata', async (t) => {
+  const path = await installerTarball(t)
+  const { operations, requests, calls } = await fixture(t, { settings: { installerTarball: path } })
+  await operations.checkInstaller()
+  await operations.updateInstaller(commit)
+  assert.equal(calls[0].spec, `file:${path}`)
+  assert.deepEqual(calls[0].options.expected, { name, version: '90.0.0' })
+  assert.deepEqual(requests, [refUrl, manifestUrl(commit)], 'the local source needs no extra network request')
+})
+
+// Small spec: a source tarball that does not match the checked version is refused.
+test('a tarball whose manifest does not match the checked version is refused', async (t) => {
+  const path = await installerTarball(t, '89.0.0')
+  const { operations, calls } = await fixture(t, { settings: { installerTarball: path } })
+  await operations.checkInstaller()
+  await assert.rejects(operations.updateInstaller(commit), { code: 'manifest-mismatch' })
+  assert.deepEqual(calls, [])
 })
 
 // Small spec: a successful staged install does not stop checks or reoffer its version.
@@ -187,7 +244,7 @@ test('the dedicated Installer check route reports the official candidate', async
   t.mock.method(globalThis, 'fetch', async (url) => {
     if (url === refUrl) return Response.json(ref(commit))
     assert.equal(url, manifestUrl(commit))
-    return Response.json(manifest('90.0.0'))
+    return Response.json(contents(manifest('90.0.0')))
   })
   apply({
     effect: (fn) => fn(),

@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
         batchFailed: 'Failed',
         batchSkipped: 'Skipped',
         addRepo: 'Register a repository',
-        addRepoTitle: 'Register a plugin source',
+        addRepoTitle: 'Register a plugin repository',
         urlLabel: 'Git URL or local path',
         urlHint: 'HTTPS or SSH URL, or an absolute path to a local git repository or .tgz archive.',
         branchLabel: 'Branch',
@@ -74,6 +74,18 @@ window.__ModuleLoader__.load({
         defaultBuild: 'Default build command',
         autoCheck: 'Auto-check interval (minutes)',
         autoCheckHint: '0 disables it. The page checks when it opens and while it stays visible; nothing is installed automatically.',
+        gitCaFile: 'Git CA file (optional)',
+        gitCaFileHint: 'A PEM bundle passed only to the git/npm commands this installer starts. The system trust store and global git config are not changed.',
+        httpsProxy: 'HTTPS proxy (optional)',
+        httpsProxyHint: 'Applied only to the git/npm commands this installer starts.',
+        skipTlsVerify: 'Skip TLS verification for installer commands',
+        skipTlsVerifyHint: 'Off by default. Only the git/npm processes started by this installer accept any certificate; nothing else on the machine changes.',
+        skipTlsVerifyWarning: 'TLS verification is off for this installer. Its git/npm traffic can be intercepted. Turn this off when the network is trusted again.',
+        installerTarball: 'Installer package source (optional)',
+        installerTarballHint: 'An .tgz URL or an absolute local path. Leave empty to install the checked Git commit.',
+        openSettings: 'Open settings',
+        reasonTlsCertificate: 'TLS certificate chain verification failed. A common cause is an intermediary device rewriting TLS.',
+        tlsSettingsHint: 'Check the CA file or proxy below, or explicitly skip TLS verification for this installer.',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Settings saved.',
@@ -86,17 +98,11 @@ window.__ModuleLoader__.load({
         statusCurrent: 'No remote update found',
         statusUpdateUnknown: 'Update status unknown',
         statusRemoteAhead: 'Remote update',
-        statusLocalAhead: 'Local update',
         statusNotInstalled: 'Not installed',
         statusMissing: 'Clone cache missing',
+        statusLocalAhead: 'Local update',
         statusArchiveMissing: 'Archive missing',
         statusError: 'Error',
-        source: 'Source',
-        sourceGit: 'Remote',
-        sourceLocalGit: 'Local git',
-        sourceTgz: 'Local archive',
-        path: 'Path',
-        directory: 'Directory',
         branch: 'Branch',
         checked: 'Checked',
         never: 'Never',
@@ -108,8 +114,8 @@ window.__ModuleLoader__.load({
         uninstall: 'Uninstall',
         uninstalling: 'Uninstalling…',
         remove: 'Remove from list',
-        removeTitle: 'Remove this entry from the list?',
-        removeBody: 'This only removes the registry entry. The installed plugin, the clone cache and the archives are left alone.',
+        removeTitle: 'Remove this repository from the list?',
+        removeBody: 'This only removes the registry entry. The installed plugin and the clone cache are left alone.',
         uninstallTitle: 'Uninstall this plugin?',
         uninstallBody: 'The package is removed from the current profile through the plugin manager. The clone cache and tarball archives are kept.',
         error: 'Error',
@@ -122,8 +128,7 @@ window.__ModuleLoader__.load({
         reasonMissingPath: 'The clone cache or local path does not exist.',
         reasonNotDirectory: 'The path is not a directory.',
         reasonNotGit: 'The path is not a git repository root.',
-        reasonNotFile: 'The path is not a file.',
-        reasonNoManifest: 'No package.json was found at the package root.',
+        reasonNoManifest: 'No package.json was found at the repository root.',
         reasonNotBundle: 'The bundle’s patch files could not be validated.',
         reasonDuplicate: 'This package is already registered.',
         reasonNoPluginManager: 'The profile plugin manager service is unavailable. Open this page in a profile that has plugin management enabled.',
@@ -141,25 +146,35 @@ window.__ModuleLoader__.load({
         reasonFetchFailed: 'Fetching the remote branch failed.',
         reasonBranchMissing: 'The remote branch could not be checked out.',
         reasonCloneMismatch: 'The clone cache belongs to a different repository.',
+        reasonNotFile: 'The path is not a file.',
         reasonNoRemoteUrl: 'This entry has no git URL. Register it again with its URL.',
         reasonNoLocalPath: 'This entry has no local path. Register the directory or archive again.',
         reasonArchiveMissing: 'The registered archive is missing.',
         reasonReadFailed: 'The file could not be read.',
+        reasonOperationError: 'The operation failed.',
         reasonBusy: 'Another installer operation is already running.',
         reasonTimeout: 'The command timed out.',
+        reasonTlsCertificate: 'TLS certificate chain verification failed. A common cause is an intermediary device rewriting TLS.',
+        reasonInstallerSourceFailed: 'The Installer package source could not be downloaded.',
+        reasonInstallerSourceInvalid: 'The Installer package source is not a valid plugin tarball.',
+        reasonInstallerSourceMissing: 'The Installer package source does not exist.',
         reasonOperationError: 'The operation failed.',
         reasonUnknown: 'The operation failed.',
+        sourceGit: 'Remote',
+        sourceLocalGit: 'Local git',
+        sourceTgz: 'Local archive',
+        path: 'Path',
+        dirtyCheck: 'The working tree has uncommitted changes. They will be included in the next install.',
+        dirtyInstall: 'This install includes uncommitted working-tree changes.',
+        archiveMissingNote: 'The registered archive is missing:',
         applicationApplied: 'Applied',
         applicationRestart: 'Restart required',
         applicationOverridden: 'Overridden',
         applicationFailed: 'Failed',
-        dirtyCheck: 'The working tree has uncommitted changes. They will be included in the next install.',
-        dirtyInstall: 'This install includes uncommitted working-tree changes.',
-        archiveMissingNote: 'The registered archive is missing:',
         confirm: 'Confirm',
         close: 'Close',
-        toastRegistered: 'Source registered.',
-        toastRemoved: 'Entry removed from the list.',
+        toastRegistered: 'Repository registered.',
+        toastRemoved: 'Repository removed from the list.',
         toastInstalled: 'Package installed.',
         toastUninstalled: 'Package uninstalled.',
         toastChecked: 'Update check finished.',
@@ -206,13 +221,13 @@ window.__ModuleLoader__.load({
         batchUntracked: '请先单独更新或重新安装一次，此插件才会纳入一键更新。',
         batchRunning: '正在检查并更新符合条件的插件…',
         batchNoEligible: '没有符合批量更新条件的插件。',
-        batchAllCurrent: '符合条件的插件未发现更新。',
+        batchAllCurrent: '符合条件的插件未发现远端更新。',
         batchUpdated: '已更新',
-        batchCurrent: '无更新',
+        batchCurrent: '无远端更新',
         batchFailed: '失败',
         batchSkipped: '已跳过',
         addRepo: '登记仓库',
-        addRepoTitle: '登记插件来源',
+        addRepoTitle: '登记插件仓库',
         urlLabel: 'Git 地址或本地路径',
         urlHint: '支持 HTTPS/SSH 地址，或本地 git 仓库、.tgz 归档的绝对路径。',
         branchLabel: '分支',
@@ -230,7 +245,7 @@ window.__ModuleLoader__.load({
         scanEmpty: '没有待登记的插件。',
         scanNoCheckout: '无远端地址，请手动填写 Git 地址或本地路径。',
         scanAddHttps: '使用 HTTPS 登记',
-        scanRegisterLocal: '以本地目录登记',
+        scanRegisterLocal: '登记本地来源',
         settings: '设置',
         settingsTitle: '安装器设置',
         archiveRoot: '压缩包归档目录',
@@ -241,6 +256,18 @@ window.__ModuleLoader__.load({
         defaultBuild: '默认构建命令',
         autoCheck: '自动检测间隔（分钟）',
         autoCheckHint: '0 表示关闭。打开页面时检测一次，之后页面可见时按此间隔检测；不会自动安装。',
+        gitCaFile: 'Git CA 证书文件（可选）',
+        gitCaFileHint: 'PEM 证书包，只传给安装器自己启动的 git/npm 子进程；不修改系统信任库或全局 git 配置。',
+        httpsProxy: 'HTTPS 代理（可选）',
+        httpsProxyHint: '只作用于安装器自己启动的 git/npm 子进程。',
+        skipTlsVerify: '跳过安装器命令的 TLS 校验',
+        skipTlsVerifyHint: '默认关闭。开启后仅安装器启动的 git/npm 进程接受任意证书，不影响本机其他程序。',
+        skipTlsVerifyWarning: 'TLS 校验已关闭：安装器启动的 git/npm 流量可被中间人截获或篡改。网络恢复可信后请关闭。',
+        installerTarball: '安装器安装源（可选）',
+        installerTarballHint: '可填 .tgz 的 https 地址或本地绝对路径；留空则安装检查到的 Git 提交。',
+        openSettings: '前往设置',
+        reasonTlsCertificate: '证书链校验失败，常见原因是中间设备改写了 TLS。',
+        tlsSettingsHint: '可在设置中指定 CA 文件或代理，或显式启用“跳过 TLS 校验”。',
         save: '保存',
         saving: '保存中…',
         saved: '设置已保存。',
@@ -253,17 +280,11 @@ window.__ModuleLoader__.load({
         statusCurrent: '未发现远端更新',
         statusUpdateUnknown: '更新状态未知',
         statusRemoteAhead: '远端有更新',
-        statusLocalAhead: '本地有更新',
         statusNotInstalled: '未安装',
         statusMissing: '克隆缓存不存在',
+        statusLocalAhead: '本地有更新',
         statusArchiveMissing: '归档缺失',
         statusError: '错误',
-        source: '来源',
-        sourceGit: '远端',
-        sourceLocalGit: '本地 git',
-        sourceTgz: '本地归档',
-        path: '路径',
-        directory: '目录',
         branch: '分支',
         checked: '检查时间',
         never: '从未',
@@ -275,8 +296,8 @@ window.__ModuleLoader__.load({
         uninstall: '卸载',
         uninstalling: '卸载中…',
         remove: '移出列表',
-        removeTitle: '把这条记录移出列表？',
-        removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除克隆缓存和归档。',
+        removeTitle: '把这个仓库移出列表？',
+        removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除克隆缓存。',
         uninstallTitle: '卸载这个插件？',
         uninstallBody: '将通过插件管理器从当前 profile 移除该包。克隆缓存和归档都会保留。',
         error: '错误',
@@ -289,8 +310,7 @@ window.__ModuleLoader__.load({
         reasonMissingPath: '克隆缓存或本地路径不存在。',
         reasonNotDirectory: '该路径不是目录。',
         reasonNotGit: '该路径不是 git 仓库根目录。',
-        reasonNotFile: '该路径不是文件。',
-        reasonNoManifest: '包根目录没有 package.json。',
+        reasonNoManifest: '仓库根目录没有 package.json。',
         reasonNotBundle: '插件包的补丁文件校验失败。',
         reasonDuplicate: '这个包已经登记过了。',
         reasonNoPluginManager: '当前 profile 的插件管理服务不可用。请在启用插件管理的 profile 中打开此页面。',
@@ -308,24 +328,34 @@ window.__ModuleLoader__.load({
         reasonFetchFailed: '拉取远端分支失败。',
         reasonBranchMissing: '无法检出远端分支。',
         reasonCloneMismatch: '缓存克隆指向另一个仓库。',
+        reasonNotFile: '该路径不是文件。',
         reasonNoRemoteUrl: '这条记录没有 Git 地址，请用地址重新登记。',
         reasonNoLocalPath: '这条记录没有本地路径，请重新登记目录或归档。',
         reasonArchiveMissing: '登记的归档文件不存在。',
         reasonReadFailed: '无法读取该文件。',
+        reasonOperationError: '操作失败。',
         reasonBusy: '安装器已有其他操作在执行。',
         reasonTimeout: '命令超时。',
+        reasonTlsCertificate: '证书链校验失败，常见原因是中间设备改写了 TLS。',
+        reasonInstallerSourceFailed: '无法下载安装器安装源。',
+        reasonInstallerSourceInvalid: '安装器安装源不是有效的插件包。',
+        reasonInstallerSourceMissing: '安装器安装源不存在。',
         reasonOperationError: '操作失败。',
         reasonUnknown: '操作失败。',
+        sourceGit: '远端',
+        sourceLocalGit: '本地 git',
+        sourceTgz: '本地归档',
+        path: '路径',
+        dirtyCheck: '工作区有未提交改动，安装时会一并打包。',
+        dirtyInstall: '本次安装包含工作区未提交改动。',
+        archiveMissingNote: '登记的归档已缺失：',
         applicationApplied: '已生效',
         applicationRestart: '需要重启后生效',
         applicationOverridden: '已被覆盖',
         applicationFailed: '失败',
-        dirtyCheck: '工作区有未提交改动，安装时会一并打包。',
-        dirtyInstall: '本次安装包含工作区未提交改动。',
-        archiveMissingNote: '登记的归档已缺失：',
         confirm: '确认',
         close: '关闭',
-        toastRegistered: '来源已登记。',
+        toastRegistered: '仓库已登记。',
         toastRemoved: '已从列表移除。',
         toastInstalled: '安装完成。',
         toastUninstalled: '已卸载。',
@@ -337,8 +367,8 @@ window.__ModuleLoader__.load({
         remote: '远端',
         buildCommand: '构建命令',
         reinstall: '重新安装',
-        details: '详情与管理',
         update: '更新',
+        details: '详情与管理',
         lastRestart: '当时需要重启',
         installedPending: '已安装。完全退出 DeepSeek Harness 再打开即可生效，无需重装。',
         restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
@@ -348,7 +378,6 @@ window.__ModuleLoader__.load({
 
     const CSS = `
       .dki-page { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
-      /* A fixed two-column header keeps the actions on the same row in every state, so checking never reflows the page. */
       .dki-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 16px; padding: 20px 24px 14px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
       .dki-heading h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; }
       .dki-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
@@ -356,7 +385,6 @@ window.__ModuleLoader__.load({
       .dki-header-actions { justify-content: flex-end; }
       .dki-header-meta { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .dki-installer-status { min-height: 1.5em; overflow-wrap: anywhere; white-space: pre-wrap; }
-      /* Stack the idle and busy labels so a button keeps one width while its state changes. */
       .dki-label-stack { display: inline-grid; justify-items: center; }
       .dki-label-stack-line { grid-area: 1 / 1; white-space: nowrap; }
       .dki-label-stack-reserve { visibility: hidden; }
@@ -375,6 +403,7 @@ window.__ModuleLoader__.load({
       .dki-field { display: flex; flex-direction: column; gap: 5px; }
       .dki-field label { font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
       .dki-field small { font-size: 11px; line-height: 1.45; color: var(--dsw-alias-label-tertiary); }
+      .dki-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
       .dki-input, .dki-textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); padding: 8px 10px; font: inherit; font-size: 13px; outline: none; }
       .dki-input:focus, .dki-textarea:focus { border-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 24%, transparent); }
       .dki-textarea { min-height: 72px; resize: vertical; }
@@ -406,6 +435,7 @@ window.__ModuleLoader__.load({
       .dki-note { margin-top: 9px; border-radius: 8px; padding: 7px 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
       .dki-note-warn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); }
       .dki-note-error { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); white-space: pre-wrap; }
+      .dki-note .dki-btn { margin-left: 8px; }
       .dki-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .dki-empty { border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); padding: 42px 20px; text-align: center; color: var(--dsw-alias-label-secondary); }
       .dki-empty h2 { margin: 0 0 6px; color: var(--dsw-alias-label-primary); font-size: 15px; }
@@ -468,60 +498,46 @@ window.__ModuleLoader__.load({
     const STATUS_META = {
       current: { key: 'statusCurrent', tone: 'muted' },
       'update-available': { key: 'statusRemoteAhead', tone: 'update' },
-      'update-unknown': { key: 'statusUpdateUnknown', tone: 'muted' },
+      'update-unknown': { key: 'statusUpdateUnknown', tone: 'warn' },
       'not-installed': { key: 'statusNotInstalled', tone: 'muted' },
       missing: { key: 'statusMissing', tone: 'warn' },
       'archive-missing': { key: 'statusArchiveMissing', tone: 'warn' },
       error: { key: 'statusError', tone: 'danger' },
     }
 
-    const REASON_KEYS = {
-      'invalid-request': 'reasonInvalidRequest',
-      forbidden: 'reasonForbidden',
-      'body-too-large': 'reasonBodyTooLarge',
-      'method-not-allowed': 'reasonMethodNotAllowed',
-      'not-found': 'reasonNotFound',
-      'missing-path': 'reasonMissingPath',
-      'not-directory': 'reasonNotDirectory',
-      'not-git': 'reasonNotGit',
-      'not-file': 'reasonNotFile',
-      'no-manifest': 'reasonNoManifest',
-      'invalid-json': 'reasonNoManifest',
-      'not-bundle': 'reasonNotBundle',
-      duplicate: 'reasonDuplicate',
-      'no-plugin-manager': 'reasonNoPluginManager',
-      'install-failed': 'reasonInstallFailed',
-      'uninstall-failed': 'reasonUninstallFailed',
-      'build-failed': 'reasonBuildFailed',
-      'pack-failed': 'reasonPackFailed',
-      'manifest-mismatch': 'reasonManifestMismatch',
-      'already-installed': 'reasonAlreadyInstalled',
-      'invalid-settings': 'reasonInvalidSettings',
-      'profile-missing': 'reasonProfileMissing',
-      'git-unavailable': 'reasonGitUnavailable',
-      'npm-unavailable': 'reasonNpmUnavailable',
-      'clone-failed': 'reasonCloneFailed',
-      'fetch-failed': 'reasonFetchFailed',
-      'branch-missing': 'reasonBranchMissing',
-      'clone-mismatch': 'reasonCloneMismatch',
-      'no-remote-url': 'reasonNoRemoteUrl',
-      'no-local-path': 'reasonNoLocalPath',
-      'archive-missing': 'reasonArchiveMissing',
-      'read-failed': 'reasonReadFailed',
-      busy: 'reasonBusy',
-      timeout: 'reasonTimeout',
-      'operation-error': 'reasonOperationError',
-      unknown: 'reasonUnknown',
+    function reasonKey(reason) {
+      if (typeof reason !== 'string' || reason.length === 0) return undefined
+      return `reason${reason.split(/[-_]/).filter(Boolean).map((part) => part[0].toUpperCase() + part.slice(1)).join('')}`
     }
 
-    function suggestionKey(suggestion) {
-      return suggestion.checkout ?? suggestion.tarball ?? suggestion.url ?? suggestion.packageName
+    function reasonLabel(reason, tr) {
+      const key = reasonKey(reason)
+      if (key === undefined) return undefined
+      const text = tr(key)
+      return text === key ? undefined : text
     }
 
-    function localSource(suggestion) {
-      if (typeof suggestion.checkout === 'string' && suggestion.checkout.length > 0) return suggestion.checkout
-      if (typeof suggestion.tarball === 'string' && /\.tgz$/i.test(suggestion.tarball)) return suggestion.tarball
-      return undefined
+    function Field({ label, hint, wide, htmlFor, children }) {
+      return h('div', { className: `dki-field${wide ? ' dki-field-wide' : ''}` },
+        label !== undefined ? h('label', htmlFor ? { htmlFor } : null, label) : null,
+        children,
+        hint !== undefined ? h('small', null, hint) : null)
+    }
+
+    function StableLabel({ current, alternate }) {
+      return h('span', { className: 'dki-label-stack' },
+        h('span', { className: 'dki-label-stack-line' }, current),
+        h('span', { className: 'dki-label-stack-line dki-label-stack-reserve', 'aria-hidden': 'true' }, alternate))
+    }
+
+    function formatDate(value, tr) {
+      if (typeof value !== 'string' || value.length === 0) return tr('never')
+      const time = Date.parse(value)
+      return Number.isNaN(time) ? value : new Date(time).toLocaleString()
+    }
+
+    function shortCommit(value) {
+      return typeof value === 'string' ? value.slice(0, 8) : '—'
     }
 
     function applicationText(tr, application) {
@@ -532,30 +548,63 @@ window.__ModuleLoader__.load({
       return typeof application === 'string' ? application : undefined
     }
 
-    function Field({ label, hint, wide, htmlFor, children }) {
-      return h('div', { className: wide ? 'dki-field dki-field-wide' : 'dki-field' },
-        h('label', htmlFor ? { htmlFor } : null, label),
-        children,
-        hint ? h('small', null, hint) : null)
+    function StatusBadge({ repo, tr }) {
+      const meta = STATUS_META[repo.status] ?? { key: 'statusError', tone: 'danger' }
+      return h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(meta.key))
     }
 
-    function RepoCard({ repo, tr, reasonText, busy, updatingAll, onInstall, onUninstall, onRemove }) {
+    function BatchStatus({ result, running, tr, reasonText }) {
+      if (running) return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, tr('batchRunning'))
+      if (result === null) return null
+      if (result.error) return h('div', { role: 'status', className: 'dki-notice dki-notice-error' }, result.error)
+      const { updated, failed, current, skipped } = result
+      const restartCount = updated.filter((item) => item.application === 'restart-required').length
+      const counts = [
+        ['batchUpdated', updated.length], ['batchCurrent', current], ['batchFailed', failed.length],
+        ['applicationRestart', restartCount],
+        ['applicationOverridden', updated.filter((item) => item.application === 'overridden').length],
+      ]
+      const summary = updated.length || failed.length
+        ? counts.filter(([, count]) => count > 0).map(([key, count]) => `${tr(key)}: ${count}`).join(' · ')
+        : tr(current > 0 ? 'batchAllCurrent' : 'batchNoEligible')
+      return h('div', { role: 'status', className: `dki-notice dki-notice-${failed.length ? 'error' : 'info'}` },
+        h('div', null, summary),
+        restartCount > 0 ? h('div', null, tr('restartBatchHint')) : null,
+        failed.map(({ packageName, reason, detail }) => h('div', { key: packageName },
+          `${packageName}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)),
+        skipped.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${skipped.join(', ')}`) : null)
+    }
+
+    function RepoCard({
+      repo,
+      tr,
+      reasonText,
+      busy,
+      updatingAll,
+      onInstall,
+      onUninstall,
+      onRemove,
+      onOpenSettings,
+    }) {
       const source = repo.source === 'local-git' || repo.source === 'tgz' ? repo.source : 'git'
       const sourceKey = source === 'local-git' ? 'sourceLocalGit' : source === 'tgz' ? 'sourceTgz' : 'sourceGit'
       const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
       const meta = STATUS_META[status] ?? STATUS_META.error
+      // A registered local source never compares against a remote branch; say "local update" instead.
       const statusKey = status === 'update-available' && source !== 'git' ? 'statusLocalAhead' : meta.key
       const installed = repo.installed === true
+      const version = repo.packageVersion ?? repo.installedVersion
+      const lastInstall = repo.lastInstall
+      const lastCheck = repo.lastCheck
+      const restartPending = repo.restartPending === true
       const hasUpdate = repo.flags?.hasUpdate === true
       const canInstall = repo.flags?.canInstall !== false
-      const last = repo.lastInstall
-      const lastCheck = repo.lastCheck
-      const version = repo.packageVersion ?? repo.installedVersion
       const dirty = source === 'local-git' && repo.dirty === true
-      const installedDirty = source === 'local-git' && last?.dirty === true
-      const installLabel = busy ? tr('installing')
+      const installedDirty = source === 'local-git' && lastInstall?.dirty === true
+      const installLabel = busy ? tr('working')
         : hasUpdate ? tr('update')
           : installed ? tr('reinstall') : tr('install')
+      const certificateFailure = repo.error === 'tls-certificate'
 
       const rows = []
       const push = (label, value) => {
@@ -565,22 +614,24 @@ window.__ModuleLoader__.load({
       push(tr('source'), tr(sourceKey))
       if (typeof repo.url === 'string' && repo.url.length > 0) push(tr('remote'), repo.url)
       if (typeof repo.path === 'string' && repo.path.length > 0) push(tr('path'), repo.path)
-      if (typeof repo.branch === 'string' && repo.branch.length > 0 && source === 'git') push(tr('branch'), repo.branch)
-      if (typeof repo.dir === 'string' && repo.dir.length > 0 && source === 'git') push(tr('directory'), repo.dir)
+      if (source === 'git') {
+        if (typeof repo.branch === 'string' && repo.branch.length > 0) push(tr('branch'), repo.branch)
+        if (typeof repo.dir === 'string' && repo.dir.length > 0) push(tr('checkoutRoot'), repo.dir)
+      }
       if (typeof repo.buildCommand === 'string' && repo.buildCommand.length > 0) push(tr('buildCommand'), repo.buildCommand)
-      push(tr('lastCheck'), lastCheck?.at ?? tr('never'))
-      if (last !== undefined) {
-        const parts = [`v${last.version}`]
-        if (last.application === 'restart-required') {
+      push(tr('lastCheck'), formatDate(lastCheck?.at, tr))
+      if (lastInstall !== undefined) {
+        const parts = [`v${lastInstall.version}`, formatDate(lastInstall.at, tr)]
+        if (typeof lastInstall.commit === 'string' && lastInstall.commit.length > 0) parts.push(shortCommit(lastInstall.commit))
+        if (lastInstall.application === 'restart-required') {
           parts.push(tr('lastRestart'))
-          if (typeof last.restartReason === 'string') parts.push(last.restartReason)
-        } else if (typeof last.application === 'string') {
-          const text = applicationText(tr, last.application)
+          if (typeof lastInstall.restartReason === 'string') parts.push(lastInstall.restartReason)
+        } else if (typeof lastInstall.application === 'string') {
+          const text = applicationText(tr, lastInstall.application)
           if (text !== undefined) parts.push(text)
         }
-        push(tr('lastInstall'), parts.join(' · '))
-        if (typeof last.commit === 'string') push(tr('commit'), last.commit)
-        if (typeof last.tarball === 'string') push(tr('archive'), last.tarball)
+        push(tr('lastInstall'), parts.filter(Boolean).join(' · '))
+        if (typeof lastInstall.tarball === 'string') push(tr('archive'), lastInstall.tarball)
       }
 
       const notes = []
@@ -590,11 +641,24 @@ window.__ModuleLoader__.load({
       }
       if (dirty) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('dirtyCheck')))
       if (installedDirty) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('dirtyInstall')))
-      if (repo.restartPending === true) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('installedPending')))
-      if (typeof lastCheck?.error === 'string' && lastCheck.error.length > 0) {
+      if (restartPending) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('installedPending')))
+      if (installed && repo.batchEligible === false && repo.packageName !== ID && canInstall) {
+        notes.push(h('div', { className: 'dki-note dki-muted' }, tr('batchUntracked')))
+      }
+      if (repo.fetchError !== undefined) {
+        notes.push(h('div', { className: 'dki-note dki-note-error' }, `${tr('error')}: ${repo.fetchError}`))
+      }
+      if (certificateFailure) {
+        notes.push(h('div', { className: 'dki-note dki-note-error' },
+          `${tr('reasonTlsCertificate')} ${tr('tlsSettingsHint')}`,
+          h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onOpenSettings }, tr('openSettings')),
+          repo.errorDetail !== undefined ? h('div', null, repo.errorDetail) : null))
+      } else if (repo.error !== undefined) {
+        notes.push(h('div', { className: 'dki-note dki-note-error' },
+          `${tr('error')}: ${reasonText(repo.error)}`,
+          repo.errorDetail !== undefined ? h('div', null, repo.errorDetail) : null))
+      } else if (typeof lastCheck?.error === 'string' && lastCheck.error.length > 0) {
         notes.push(h('div', { className: 'dki-note dki-note-error' }, lastCheck.error))
-      } else if (status === 'error' && typeof repo.error === 'string') {
-        notes.push(h('div', { className: 'dki-note dki-note-error' }, reasonText(repo.error, repo.errorDetail)))
       }
 
       return h('article', { className: 'dki-card' },
@@ -604,239 +668,163 @@ window.__ModuleLoader__.load({
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
             h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(statusKey)),
             h('span', { className: 'dki-badge dki-badge-muted' }, tr(sourceKey))),
-          h('div', { className: 'dki-actions' },
-            canInstall
-              ? h('button', {
-                type: 'button',
-                className: hasUpdate ? 'dki-btn dki-btn-primary' : 'dki-btn',
-                disabled: busy === true || updatingAll === true,
-                onClick: onInstall,
-              }, installLabel)
-              : null)),
-        notes,
+          h('button', {
+            type: 'button',
+            className: restartPending && !hasUpdate ? 'dki-btn' : 'dki-btn dki-btn-primary',
+            disabled: busy || updatingAll || !canInstall,
+            onClick: onInstall,
+          }, installLabel)),
+        notes.length > 0 ? h('div', null, notes) : null,
         h('details', { className: 'dki-details' },
           h('summary', null, tr('details')),
           h('dl', null, rows),
           h('div', { className: 'dki-actions' },
-            installed
-              ? h('button', {
-                type: 'button',
-                className: 'dki-btn dki-btn-danger',
-                disabled: busy === true || updatingAll === true,
-                onClick: onUninstall,
-              }, busy ? tr('uninstalling') : tr('uninstall'))
-              : null,
+            installed ? h('button', {
+              type: 'button', className: 'dki-btn dki-btn-danger', disabled: busy || updatingAll, onClick: onUninstall,
+            }, tr('uninstall')) : null,
             h('button', {
-              type: 'button',
-              className: 'dki-btn dki-btn-ghost',
-              disabled: busy === true || updatingAll === true,
-              onClick: onRemove,
+              type: 'button', className: 'dki-btn', disabled: busy || updatingAll, onClick: onRemove,
             }, tr('remove')))))
     }
 
-    function BatchStatus({ result, running, tr, reasonText }) {
-      if (running) return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, tr('batchRunning'))
-      if (result === null || result === undefined) return null
-      if (typeof result.error === 'string') {
-        return h('div', { role: 'status', className: 'dki-notice dki-notice-error' }, `${tr('batchFailed')}: ${result.error}`)
-      }
-      const updated = Array.isArray(result.updated) ? result.updated : []
-      const skipped = Array.isArray(result.skipped) ? result.skipped : []
-      const failed = Array.isArray(result.failed) ? result.failed : []
-      const restart = updated.filter((item) => item?.application === 'restart-required').length
-      const lines = []
-      if (updated.length === 0 && skipped.length === 0 && failed.length === 0) lines.push(tr('batchAllCurrent'))
-      if (updated.length > 0) lines.push(`${tr('batchUpdated')}: ${updated.length}`)
-      if (restart > 0) {
-        lines.push(`${tr('applicationRestart')}: ${restart}`)
-        lines.push(tr('restartBatchHint'))
-      }
-      if (skipped.length > 0) lines.push(`${tr('batchSkipped')}: ${skipped.join(', ')}`)
-      for (const item of failed) {
-        const label = typeof item?.packageName === 'string' ? item.packageName : String(item?.packageName)
-        lines.push(`${label}: ${reasonText(item?.reason, item?.detail)}`)
-      }
-      return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, lines.join('\n'))
-    }
-
     function ConfirmDialog({ tr, state, onCancel, onConfirm }) {
-      return h('div', { className: 'dki-overlay' },
-        h('div', { className: 'dki-dialog', role: 'dialog', 'aria-modal': 'true' },
+      return h('div', { className: 'dki-overlay', role: 'dialog', 'aria-modal': 'true' },
+        h('div', { className: 'dki-dialog' },
           h('h2', null, state.title),
           h('p', null, state.body),
           h('div', { className: 'dki-dialog-actions' },
             h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onCancel }, tr('cancel')),
-            h('button', {
-              type: 'button',
-              className: state.danger ? 'dki-btn dki-btn-danger' : 'dki-btn dki-btn-primary',
-              onClick: onConfirm,
-            }, state.label))))
-    }
-
-    // Render two possible labels in the same grid cell, hiding one, so the button keeps the width of the wider label.
-    function StableLabel({ current, alternate }) {
-      return h('span', { className: 'dki-label-stack' },
-        h('span', { className: 'dki-label-stack-line' }, current),
-        h('span', { className: 'dki-label-stack-line dki-label-stack-reserve', 'aria-hidden': 'true' }, alternate))
+            h('button', { type: 'button', className: `dki-btn ${state.danger ? 'dki-btn-danger' : 'dki-btn-primary'}`, onClick: onConfirm }, state.label))))
     }
 
     function InstallerPanel({ tr }) {
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [pageError, setPageError] = useState(null)
-      const [notice, setNotice] = useState(null)
       const [checking, setChecking] = useState(false)
       const [checkingInstaller, setCheckingInstaller] = useState(false)
       const [updatingAll, setUpdatingAll] = useState(false)
       const [updatingInstaller, setUpdatingInstaller] = useState(false)
       const [installerError, setInstallerError] = useState(null)
-      const [busyId, setBusyId] = useState(null)
-      const [registeringKey, setRegisteringKey] = useState(null)
-      const [scanning, setScanning] = useState(false)
-      const [suggestions, setSuggestions] = useState(null)
-      const [batchResult, setBatchResult] = useState(null)
+      const [notice, setNotice] = useState(null)
+      const [formOpen, setFormOpen] = useState(false)
       const [settingsOpen, setSettingsOpen] = useState(false)
       const [settingsDraft, setSettingsDraft] = useState(null)
       const [scanRootsText, setScanRootsText] = useState('')
-      const [savingSettings, setSavingSettings] = useState(false)
-      const [formOpen, setFormOpen] = useState(false)
-      const [formError, setFormError] = useState(null)
       const [urlValue, setUrlValue] = useState('')
       const [branchValue, setBranchValue] = useState('main')
       const [buildChoice, setBuildChoice] = useState('')
       const [customBuild, setCustomBuild] = useState('')
+      const [formError, setFormError] = useState(null)
+      const [registeringKey, setRegisteringKey] = useState(null)
+      const [scanning, setScanning] = useState(false)
+      const [suggestions, setSuggestions] = useState(null)
+      const [busyId, setBusyId] = useState(null)
+      const [savingSettings, setSavingSettings] = useState(false)
       const [confirm, setConfirm] = useState(null)
+      const [batchResult, setBatchResult] = useState(null)
+
+      const checkingRef = useRef(false)
       const updatingInstallerRef = useRef(false)
       const updatingAllRef = useRef(false)
-      const checkingRef = useRef(false)
       const busyRef = useRef(null)
       const autoStarted = useRef(false)
       const lastAutoCheckAt = useRef(0)
+      const noticeTimer = useRef(null)
       const buildFieldId = 'dki-build-command'
 
-      const reasonText = useCallback((reason, detail) => {
-        const key = typeof reason === 'string' ? REASON_KEYS[reason] : undefined
-        const message = tr(key ?? 'reasonUnknown')
-        return typeof detail === 'string' && detail.length > 0 ? `${message} ${detail}` : message
+      const notify = useCallback((text, tone = 'success') => {
+        setNotice({ text, tone })
+        if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+        noticeTimer.current = setTimeout(() => setNotice(null), 6000)
+      }, [])
+
+      useEffect(() => () => {
+        if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+      }, [])
+
+      const post = useCallback(async (name, body) => {
+        let response
+        try {
+          response = await fetch(`${BASE}/${name}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-dk-dsh-installer': '1' },
+            body: JSON.stringify(body ?? {}),
+          })
+        } catch (error) {
+          throw new Error(error instanceof Error ? error.message : String(error))
+        }
+        const payload = await response.json().catch(() => null)
+        if (response.ok && payload?.ok === true) return payload
+        const reason = typeof payload?.reason === 'string' ? payload.reason : undefined
+        const message = reasonLabel(reason, tr) ?? tr('requestFailed')
+        const detail = typeof payload?.detail === 'string' ? payload.detail.trim() : ''
+        const error = new Error(detail.length > 0 ? `${message}\n${detail}` : message)
+        error.reason = reason
+        error.detail = detail
+        throw error
       }, [tr])
 
-      const notify = useCallback((text, tone = 'success') => setNotice({ text, tone }), [])
-
-      const post = useCallback(async (route, body) => {
-        const response = await fetch(`${BASE}/${route}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-dk-dsh-installer': '1' },
-          body: JSON.stringify(body ?? {}),
-        })
-        let payload
-        try {
-          payload = await response.json()
-        } catch {
-          throw new Error(tr('requestFailed'))
-        }
-        if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
-          throw new Error(reasonText(payload?.reason, payload?.detail))
-        }
-        return payload
-      }, [reasonText, tr])
+      const acceptData = useCallback((next) => {
+        setData(next)
+        setSettingsDraft({ ...next.settings })
+        setScanRootsText((next.settings?.scanRoots ?? []).join('\n'))
+      }, [])
 
       const load = useCallback(async () => {
+        setLoading(true)
+        setPageError(null)
         try {
-          const payload = await post('list')
-          setData(payload)
-          setPageError(null)
-          setSettingsDraft((current) => current ?? { ...(payload.settings ?? {}) })
-          setScanRootsText((current) => current.length > 0 ? current : (payload.settings?.scanRoots ?? []).join('\n'))
+          acceptData(await post('list'))
         } catch (error) {
           setPageError(error instanceof Error ? error.message : String(error))
         } finally {
           setLoading(false)
         }
-      }, [post])
+      }, [acceptData, post])
+
+      useEffect(() => { void load() }, [load])
 
       const reloadAfter = useCallback(async () => {
-        try {
-          setData(await post('list'))
-        } catch (error) {
-          setPageError(error instanceof Error ? error.message : String(error))
-        }
-      }, [post])
-
-      useEffect(() => {
-        void load()
-      }, [load])
-
-      const updateInstaller = useCallback(async (commit) => {
-        if (updatingInstallerRef.current) return
-        updatingInstallerRef.current = true
-        setUpdatingInstaller(true)
-        setInstallerError(null)
-        setNotice(null)
-        try {
-          await post('update-installer', { commit })
-          await reloadAfter()
-          notify(tr('toastInstalled'))
-        } catch (error) {
-          setInstallerError(error instanceof Error ? error.message : String(error))
-        } finally {
-          updatingInstallerRef.current = false
-          setUpdatingInstaller(false)
-        }
-      }, [notify, post, reloadAfter, tr])
-
-      const updateAll = useCallback(async () => {
-        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
-        updatingAllRef.current = true
-        setUpdatingAll(true)
-        setNotice(null)
-        try {
-          setBatchResult(await post('update-all'))
-        } catch (error) {
-          setBatchResult({ error: error instanceof Error ? error.message : String(error) })
-        } finally {
-          await reloadAfter()
-          updatingAllRef.current = false
-          setUpdatingAll(false)
-        }
-      }, [post, reloadAfter])
+        acceptData(await post('list'))
+      }, [acceptData, post])
 
       const repos = Array.isArray(data?.repos) ? data.repos : []
-      const hasRegisteredRepos = repos.some((repo) => repo.packageName !== 'dk-dsh-installer')
+      const hasRegisteredRepos = repos.length > 0
+      const reasonText = useCallback((value) => {
+        const reason = typeof value === 'string' ? value : value?.error
+        return reasonLabel(reason, tr) ?? tr('reasonUnknown')
+      }, [tr])
+
       const runCheck = useCallback(async (scope) => {
-        if (updatingInstallerRef.current || checkingRef.current || updatingAllRef.current || busyRef.current !== null) return
-        const automatic = scope === 'automatic'
-        const checkRepos = scope === 'repos' || (automatic && hasRegisteredRepos)
-        const checkSelf = scope !== 'repos'
+        if (checkingRef.current) return
+        const checkRepos = (scope === 'repos' || scope === 'both' || scope === 'automatic') && hasRegisteredRepos
+        const checkSelf = scope === 'installer' || scope === 'both' || scope === 'automatic'
+        if (!checkRepos && !checkSelf) return
         checkingRef.current = true
-        if (automatic) {
-          autoStarted.current = true
-          lastAutoCheckAt.current = Date.now()
-        }
+        if (scope === 'automatic') autoStarted.current = true
         setChecking(checkRepos)
         setCheckingInstaller(checkSelf)
-        if (checkSelf) setInstallerError(null)
-        if (scope === 'repos') setNotice(null)
-
         try {
           await Promise.all([
-            checkRepos && post('check').then(({ repos: checked }) => {
-              const byId = new Map(checked.map((repo) => [repo.id, repo]))
-              setData((current) => ({
-                ...current, repos: (current?.repos ?? []).map((repo) => byId.get(repo.id) ?? repo),
-              }))
-              if (!automatic) notify(tr('toastChecked'))
-            }).catch((error) => notify(error.message, 'error')),
-            checkSelf && post('check-installer').then(({ installer }) => {
-              setData((current) => ({ ...current, installer }))
+            checkRepos ? post('check').then((result) => {
+              setData((current) => (current === null ? current : { ...current, repos: result.repos ?? current.repos }))
+            }).catch((error) => notify(error instanceof Error ? error.message : String(error), 'error')) : null,
+            checkSelf ? post('check-installer').then((result) => {
+              setData((current) => (current === null ? current : { ...current, installer: result.installer }))
             }).catch((error) => setData((current) => ({
               ...current,
               installer: {
                 version: current?.installer?.version,
                 lastUpdate: current?.installer?.lastUpdate,
-                status: 'check-error', detail: error.message,
+                status: 'check-error',
+                reason: error?.reason,
+                detail: error instanceof Error ? error.message : String(error),
               },
-            }))),
+            }))) : null,
           ])
+          if (checkRepos) notify(tr('toastChecked'), 'info')
+          lastAutoCheckAt.current = Date.now()
         } finally {
           checkingRef.current = false
           setChecking(false)
@@ -907,8 +895,8 @@ window.__ModuleLoader__.load({
           return
         }
         const buildCommand = buildChoice === 'custom' ? customBuild.trim() : buildChoice
-        if (buildChoice === 'custom' && !buildCommand) return // The native required/pattern checks explain the error.
-        // The single address field accepts a git URL or an absolute local path.
+        if (buildChoice === 'custom' && !buildCommand) return
+        // A local source has no branch: the install uses the working tree's HEAD.
         const local = /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(address)
         void register(local ? { path: address, buildCommand } : { url: address, branch: branchValue, buildCommand })
       }, [branchValue, buildChoice, customBuild, register, tr, urlValue])
@@ -938,6 +926,10 @@ window.__ModuleLoader__.load({
               gitTimeoutMs: Number(settingsDraft.gitTimeoutMs),
               commandTimeoutMs: Number(settingsDraft.commandTimeoutMs),
               autoCheckMinutes: Number(settingsDraft.autoCheckMinutes),
+              skipTlsVerify: settingsDraft.skipTlsVerify === true,
+              gitCaFile: typeof settingsDraft.gitCaFile === 'string' ? settingsDraft.gitCaFile.trim() : '',
+              httpsProxy: typeof settingsDraft.httpsProxy === 'string' ? settingsDraft.httpsProxy.trim() : '',
+              installerTarball: typeof settingsDraft.installerTarball === 'string' ? settingsDraft.installerTarball.trim() : '',
             },
           })
           await reloadAfter()
@@ -996,6 +988,44 @@ window.__ModuleLoader__.load({
         }
       }, [notify, post, reloadAfter, tr])
 
+      const updateAll = useCallback(async () => {
+        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
+        updatingAllRef.current = true
+        setUpdatingAll(true)
+        setNotice(null)
+        try {
+          setBatchResult(await post('update-all'))
+        } catch (error) {
+          setBatchResult({ error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          await reloadAfter()
+          updatingAllRef.current = false
+          setUpdatingAll(false)
+        }
+      }, [post, reloadAfter])
+
+      const updateInstaller = useCallback(async (commit) => {
+        if (updatingInstallerRef.current || updatingAllRef.current) return
+        updatingInstallerRef.current = true
+        setUpdatingInstaller(true)
+        setInstallerError(null)
+        setNotice(null)
+        try {
+          const result = await post('update-installer', { commit })
+          setData((current) => (current === null ? current : { ...current, installer: result.installer }))
+          await reloadAfter()
+          notify(tr('toastInstalled'))
+        } catch (error) {
+          setInstallerError({
+            message: error instanceof Error ? error.message : String(error),
+            reason: error?.reason,
+          })
+        } finally {
+          updatingInstallerRef.current = false
+          setUpdatingInstaller(false)
+        }
+      }, [notify, post, reloadAfter, tr])
+
       const requestUninstall = useCallback((repo) => {
         setConfirm({
           title: tr('uninstallTitle'),
@@ -1020,17 +1050,20 @@ window.__ModuleLoader__.load({
       const installer = data?.installer
       const candidate = installer?.candidate
       const lastUpdate = installer?.lastUpdate
+      const installerTlsFailure = installer?.status === 'check-error' && installer?.reason === 'tls-certificate'
+      const installerErrorTlsFailure = installerError?.reason === 'tls-certificate'
       const installerStatus = [
         lastUpdate?.status === 'restart-required' ? `${tr('installerRestart')} v${lastUpdate.targetVersion}.`
           : lastUpdate?.status === 'applied' ? `${tr('installerApplied')} v${lastUpdate.targetVersion}.`
             : lastUpdate?.status === 'overridden' ? `${tr('installerOverridden')} v${lastUpdate.targetVersion}.`
               : lastUpdate?.status === 'enable-failed' ? `${tr('installerEnableFailed')} v${lastUpdate.targetVersion}. ${lastUpdate.detail}` : null,
         updatingInstaller ? tr('installerInstalling')
-          : installerError !== null ? `${tr('installerUpdateError')} ${installerError}`
+          : installerError !== null ? `${tr('installerUpdateError')} ${installerError.message}`
             : installer?.status === 'check-error' ? `${tr('installerCheckError')} ${installer.detail ?? ''}`
               : candidate ? `${tr('installerAvailable')} v${candidate.version}`
                 : installer?.status === 'current' && !lastUpdate ? tr('installerCurrent') : null,
       ].filter(Boolean).join('\n')
+      const skipTlsVerify = data?.settings?.skipTlsVerify === true
       const mutationsBlocked = updatingAll || updatingInstaller
       const updateActionsDisabled = loading || checking || checkingInstaller || mutationsBlocked || busyRef.current !== null
       const hasBatchCandidates = repos.some((repo) => repo.batchEligible === true)
@@ -1038,6 +1071,10 @@ window.__ModuleLoader__.load({
       const errors = repos.filter((repo) => repo.status === 'error').length
       const missing = repos.filter((repo) => repo.installed !== true).length
       const profileName = data?.profile?.name ?? ''
+
+      const openSettings = useCallback(() => {
+        setSettingsOpen(true)
+      }, [])
 
       return h('div', { className: 'dki-page' },
         h('header', { className: 'dki-header' },
@@ -1100,11 +1137,18 @@ window.__ModuleLoader__.load({
                 disabled: updateActionsDisabled || confirm !== null,
                 onClick: () => { void updateInstaller(candidate.commit) },
               }, tr('updateInstaller')) : null),
-            // Keep this row mounted so the header height does not change when the first status arrives.
             h('div', {
               className: 'dki-muted dki-update-hint dki-installer-status',
               ...(installerStatus ? { role: 'status' } : {}),
-            }, installerStatus))),
+            }, installerStatus),
+            installerTlsFailure || installerErrorTlsFailure
+              ? h('div', { className: 'dki-note dki-note-error', role: 'alert' },
+                tr('reasonTlsCertificate'), ' ', tr('tlsSettingsHint'),
+                h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: openSettings }, tr('openSettings')))
+              : null,
+            skipTlsVerify
+              ? h('div', { className: 'dki-note dki-note-warn', role: 'alert' }, tr('skipTlsVerifyWarning'))
+              : null)),
 
         h('div', { className: 'dki-scroll' },
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
@@ -1176,7 +1220,39 @@ window.__ModuleLoader__.load({
                     value: settingsDraft?.defaultBuildCommand ?? '',
                     placeholder: tr('buildHint'),
                     onChange: (event) => setSettingsDraft((current) => ({ ...current, defaultBuildCommand: event.target.value })),
-                  }))),
+                  })),
+                h(Field, { label: tr('gitCaFile'), hint: tr('gitCaFileHint'), wide: true },
+                  h('input', {
+                    className: 'dki-input',
+                    value: settingsDraft?.gitCaFile ?? '',
+                    placeholder: '~/certs/network-ca.pem',
+                    onChange: (event) => setSettingsDraft((current) => ({ ...current, gitCaFile: event.target.value })),
+                  })),
+                h(Field, { label: tr('httpsProxy'), hint: tr('httpsProxyHint'), wide: true },
+                  h('input', {
+                    className: 'dki-input',
+                    value: settingsDraft?.httpsProxy ?? '',
+                    placeholder: 'http://127.0.0.1:7890',
+                    onChange: (event) => setSettingsDraft((current) => ({ ...current, httpsProxy: event.target.value })),
+                  })),
+                h(Field, { label: tr('installerTarball'), hint: tr('installerTarballHint'), wide: true },
+                  h('input', {
+                    className: 'dki-input',
+                    value: settingsDraft?.installerTarball ?? '',
+                    placeholder: 'https://example.com/dk-dsh-installer.tgz',
+                    onChange: (event) => setSettingsDraft((current) => ({ ...current, installerTarball: event.target.value })),
+                  })),
+                h(Field, { label: tr('skipTlsVerify'), hint: tr('skipTlsVerifyHint'), wide: true },
+                  h('label', { className: 'dki-check' },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: settingsDraft?.skipTlsVerify === true,
+                      onChange: (event) => setSettingsDraft((current) => ({ ...current, skipTlsVerify: event.target.checked })),
+                    }),
+                    tr('skipTlsVerify')))),
+              settingsDraft?.skipTlsVerify === true
+                ? h('div', { className: 'dki-note dki-note-warn', role: 'alert' }, tr('skipTlsVerifyWarning'))
+                : null,
               h('div', { className: 'dki-form-actions' },
                 h('button', {
                   type: 'button',
@@ -1302,6 +1378,7 @@ window.__ModuleLoader__.load({
                     onInstall: () => { void install(repo) },
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
+                    onOpenSettings: openSettings,
                   })))),
 
         confirm !== null
@@ -1316,6 +1393,16 @@ window.__ModuleLoader__.load({
             },
           })
           : null)
+    }
+
+    function suggestionKey(suggestion) {
+      return suggestion.checkout ?? suggestion.tarball ?? suggestion.spec ?? suggestion.packageName
+    }
+
+    function localSource(suggestion) {
+      if (typeof suggestion.checkout === 'string' && suggestion.checkout.length > 0) return suggestion.checkout
+      if (typeof suggestion.tarball === 'string' && /\.tgz$/i.test(suggestion.tarball)) return suggestion.tarball
+      return undefined
     }
 
     return {
