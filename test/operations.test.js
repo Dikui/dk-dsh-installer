@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openStore } from '../src/store.js'
 import { createOperations } from '../src/operations.js'
+import { apply, ROUTE_BASE } from '../index.js'
 
 function git(repo, ...args) {
-  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 20000 }).trim()
 }
 
 // Regression: scanning a GitHub origin previously registered SSH and timed out before authentication.
@@ -56,6 +57,28 @@ test('scan suggests HTTPS for standard GitHub SSH remotes only', async (t) => {
   assert.equal(git(checkout, 'config', 'remote.origin.url'), origin)
 })
 
+async function createBundle(repo, name, patch = './cordis.patch.yml', files) {
+  await mkdir(join(repo, 'modules', 'extra'), { recursive: true })
+  await writeFile(join(repo, 'package.json'), JSON.stringify({
+    name, version: '0.0.1', private: true, type: 'module', dsh: { bundle: { patch } }, files,
+  }, null, 2))
+  await writeFile(join(repo, 'modules/extra/cordis.patch.yml'), '[]\n')
+  await writeFile(join(repo, 'cordis.patch.yml'), `- insert:\n    - id: ${name}\n      name: '${name}'\n`)
+  await writeFile(join(repo, 'index.js'), 'export function apply() {}\n')
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'config', 'user.email', 'test@example.com')
+  git(repo, 'config', 'user.name', 'Test')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-q', '-m', 'initial')
+}
+
+async function advanceBundle(repo) {
+  await writeFile(join(repo, 'index.js'), 'export const changed = true\n')
+  git(repo, 'add', 'index.js')
+  git(repo, 'commit', '-q', '-m', 'update without changing the package version')
+  return git(repo, 'rev-parse', 'HEAD')
+}
+
 async function bundleFixture(t, patch = './cordis.patch.yml', files) {
   const base = await mkdtemp(join(tmpdir(), 'dki-operations-'))
   const home = join(base, 'home')
@@ -66,25 +89,8 @@ async function bundleFixture(t, patch = './cordis.patch.yml', files) {
   t.after(() => rm(base, { recursive: true, force: true }))
 
   await mkdir(profile, { recursive: true })
-  await mkdir(repo, { recursive: true })
   await writeFile(join(profile, 'package.json'), JSON.stringify({ name: 'desktop', version: '0.0.0', dependencies: {} }, null, 2))
-  await writeFile(join(repo, 'package.json'), JSON.stringify({
-    name: 'demo-plugin',
-    version: '0.0.1',
-    private: true,
-    type: 'module',
-    dsh: { bundle: { patch } },
-    files,
-  }, null, 2))
-  await mkdir(join(repo, 'modules', 'extra'), { recursive: true })
-  await writeFile(join(repo, 'modules/extra/cordis.patch.yml'), '[]\n')
-  await writeFile(join(repo, 'cordis.patch.yml'), "- insert:\n    - id: demo-plugin\n      name: 'demo-plugin'\n")
-  await writeFile(join(repo, 'index.js'), 'export function apply() {}\n')
-  git(repo, 'init', '-q', '-b', 'main')
-  git(repo, 'config', 'user.email', 'test@example.com')
-  git(repo, 'config', 'user.name', 'Test')
-  git(repo, 'add', '.')
-  git(repo, 'commit', '-q', '-m', 'initial')
+  await createBundle(repo, 'demo-plugin', patch, files)
 
   const previousHome = process.env.DSH_HOME
   const previousProfile = process.env.DSH_PROFILE_DIR
@@ -140,8 +146,130 @@ async function bundleFixture(t, patch = './cordis.patch.yml', files) {
     defaultBuildCommand: '',
   })
 
-  return { operations, calls, repo, archive, clones, base }
+  return { operations, calls, repo, archive, clones, base, profile, manager }
 }
+
+// Medium spec: one-click update compares fresh remote commits, not package versions or cached checks.
+test('batch update only installs registered, tracked plugins whose remote commit changed', async (t) => {
+  const { operations, calls, repo, base } = await bundleFixture(t)
+  const pending = join(base, 'pending')
+  const current = join(base, 'current')
+  await createBundle(pending, 'pending-plugin')
+  await createBundle(current, 'current-plugin')
+  const changed = await operations.register({ url: repo })
+  await operations.register({ url: pending })
+  const unchanged = await operations.register({ url: current })
+  await operations.install(changed.repo.id)
+  await operations.install(unchanged.repo.id)
+  const commit = await advanceBundle(repo)
+  await advanceBundle(pending)
+
+  const result = await operations.updateAll()
+  assert.deepEqual(result.updated.map((item) => item.packageName), ['demo-plugin'])
+  assert.deepEqual(result.failed, [])
+  assert.equal(result.current, 1)
+  assert.deepEqual(result.skipped, [])
+  assert.deepEqual(calls.map((call) => call.options.expected.name), ['demo-plugin', 'current-plugin', 'demo-plugin'])
+  assert.equal(calls.at(-1).options.enabled, false, 'a batch update must not enable an unselected plugin')
+  const [updated, notInstalled, upToDate] = (await operations.list()).repos
+  assert.equal(updated.lastInstall.commit, commit)
+  assert.equal(updated.lastInstall.version, '0.0.1')
+  assert.equal(notInstalled.installed, false)
+  assert.equal(upToDate.status, 'current')
+})
+
+// Medium spec: a failed check must not use a stale fetched ref or stop other updates.
+test('batch update continues after a remote fetch fails', async (t) => {
+  const { operations, calls, repo, base, clones } = await bundleFixture(t)
+  const healthy = join(base, 'healthy')
+  await createBundle(healthy, 'healthy-plugin')
+  const broken = await operations.register({ url: repo })
+  const working = await operations.register({ url: healthy })
+  const previous = await operations.install(broken.repo.id)
+  await operations.install(working.repo.id)
+  const stale = await advanceBundle(repo)
+  const clone = join(clones, 'repo')
+  git(clone, 'fetch', 'origin', 'main')
+  assert.equal(git(clone, 'rev-parse', 'origin/main'), stale)
+  git(repo, 'branch', '-m', 'main', 'unavailable')
+  const commit = await advanceBundle(healthy)
+
+  const { updated, failed } = await operations.updateAll()
+  assert.deepEqual(failed.map(({ packageName, reason }) => ({ packageName, reason })), [
+    { packageName: 'demo-plugin', reason: 'fetch-failed' },
+  ])
+  assert.deepEqual(updated.map(({ packageName }) => packageName), ['healthy-plugin'])
+  assert.deepEqual(calls.slice(2).map((call) => call.options.expected.name), ['healthy-plugin'])
+  const { repos } = await operations.list()
+  assert.equal(repos[0].lastInstall.commit, previous.install.commit)
+  assert.equal(repos[1].lastInstall.commit, commit)
+})
+
+// Medium spec: the shared registry cannot override a different profile installation source.
+test('batch update leaves a plugin alone when its saved spec changed', async (t) => {
+  const { operations, calls, repo, profile } = await bundleFixture(t)
+  const registered = await operations.register({ url: repo })
+  await operations.install(registered.repo.id)
+  await advanceBundle(repo)
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: { 'demo-plugin': '1.0.0' } }))
+
+  const { updated, skipped } = await operations.updateAll()
+  assert.deepEqual(updated, [])
+  assert.deepEqual(skipped, ['demo-plugin'])
+  assert.equal(calls.length, 1)
+  assert.equal((await operations.list()).repos[0].batchEligible, false)
+})
+
+// Medium spec: another request cannot mutate the profile or cache while a batch owns it.
+test('batch update rejects overlapping installer mutations', async (t) => {
+  const { operations, repo, manager } = await bundleFixture(t)
+  const registered = await operations.register({ url: repo })
+  await operations.install(registered.repo.id)
+  await advanceBundle(repo)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const installBundle = manager.installBundle.bind(manager)
+  manager.installBundle = async (...args) => {
+    entered.resolve()
+    await release.promise
+    return installBundle(...args)
+  }
+  const batch = operations.updateAll()
+  try {
+    await Promise.race([entered.promise, batch])
+    await assert.rejects(operations.install(registered.repo.id), { code: 'busy' })
+    await assert.rejects(operations.checkAll(), { code: 'busy' })
+    await assert.rejects(operations.updateAll(), { code: 'busy' })
+  } finally {
+    release.resolve()
+    await batch
+  }
+  assert.equal((await batch).updated.length, 1)
+  assert.equal((await operations.updateAll()).current, 1)
+})
+
+// Medium spec: the profile mutation is available only through the guarded JSON API.
+test('batch update route requires a same-origin JSON request', async (t) => {
+  await bundleFixture(t)
+  const effects = []
+  let route
+  apply({
+    connection: { fetch: { register: (options) => {
+      if (options.path === `${ROUTE_BASE}/update-all`) route = options
+    } } },
+    effect: (run) => { effects.push(run()) },
+  })
+  t.after(() => { for (const dispose of effects) dispose?.() })
+  const origin = 'http://localhost:8080'
+  const send = (headers) => route.fetch(new Request(`${origin}${route.path}`, { method: 'POST', headers, body: '{}' }))
+  assert.deepEqual(route.methods, ['POST'])
+  assert.equal((await send({ 'content-type': 'application/json' })).status, 403)
+  const headers = { 'content-type': 'application/json', 'x-dk-dsh-installer': '1' }
+  assert.equal((await send({ ...headers, origin: 'https://other.example' })).status, 403)
+  const response = await send({ ...headers, origin })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { ok: true, updated: [], failed: [], skipped: [], current: 0 })
+})
 
 // Medium regression: Helm declares multiple package-relative patch files.
 const multiPatch = ['./cordis.patch.yml', './modules/extra/cordis.patch.yml']

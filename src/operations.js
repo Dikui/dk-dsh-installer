@@ -67,7 +67,7 @@ async function readProfile() {
 function dependencySpec(manifest, name) {
   const dependencies = manifest?.dependencies
   if (dependencies === null || typeof dependencies !== 'object' || Array.isArray(dependencies)) return undefined
-  const spec = dependencies[name]
+  const spec = Object.hasOwn(dependencies, name) ? dependencies[name] : undefined
   return typeof spec === 'string' ? spec : undefined
 }
 
@@ -83,6 +83,12 @@ function dependencyPath(spec, profileDir) {
   if (raw.length === 0) return undefined
   if (raw.startsWith('~/')) return resolve(expandHome(raw))
   return isAbsolute(raw) ? resolve(raw) : resolve(profileDir, raw)
+}
+
+/** An installed commit is known only when the current profile still uses its recorded archive. */
+function trackedInstall(repo, spec, profileDir) {
+  const last = repo.lastInstall
+  return Boolean(spec && last?.commit && last.tarball && dependencyPath(spec, profileDir) === resolve(last.tarball))
 }
 
 /**
@@ -154,17 +160,19 @@ async function requireGit(timeout) {
  * Facts about the managed clone and the installed package behind one entry.
  * @param {any} repo - Registry entry.
  * @param {any} settings - Installer settings.
- * @param {boolean} installed - Whether the profile lists the package.
- * @param {string | undefined} installedSpec - Saved dependency spec.
+ * @param {{ dir: string, manifest: any }} profile - Current profile.
  * @returns {Promise<any>} Enriched repository.
  */
-async function derive(repo, settings, installed, installedSpec) {
+async function derive(repo, settings, profile) {
   const dir = cachePath(repo.url ?? '', settings.checkoutRoot)
+  const installedSpec = dependencySpec(profile.manifest, repo.packageName)
+  const installed = installedSpec !== undefined
   const base = {
     ...repo,
     dir,
     installed,
     installedSpec,
+    batchEligible: repo.packageName !== INSTALLER_PACKAGE && trackedInstall(repo, installedSpec, profile.dir),
     installedVersion: repo.lastInstall?.version,
   }
   if (repo.url === undefined) {
@@ -272,16 +280,7 @@ async function uniqueArchiveDirectory(name, root) {
  * @returns {Promise<any>} Enriched entry.
  */
 async function inspect(store, repo) {
-  const settings = store.settings()
-  let profile
-  try {
-    profile = await readProfile()
-  } catch (error) {
-    throw error
-  }
-  const spec = dependencySpec(profile.manifest, repo.packageName)
-  const installed = spec !== undefined
-  return derive(repo, settings, installed, spec)
+  return derive(repo, store.settings(), await readProfile())
 }
 
 /**
@@ -292,13 +291,26 @@ async function inspect(store, repo) {
  */
 export function createOperations(ctx, store) {
   const busy = new Set()
+  let activeMutations = 0
+  let batchRunning = false
+
+  // Let a batch own the managed caches and profile mutations for its full run.
+  const mutation = (run) => async (...args) => {
+    if (batchRunning) throw new OperationError('busy')
+    activeMutations += 1
+    try {
+      return await run(...args)
+    } finally {
+      activeMutations -= 1
+    }
+  }
 
   const settle = async (repo, extra = {}) => {
     const profile = await readProfile()
     return { repo, profile: { name: process.env.DSH_PROFILE ?? basename(profile.dir), dir: profile.dir }, ...extra }
   }
 
-  return {
+  const operations = {
     registryPath: store.path,
 
     async list() {
@@ -306,12 +318,7 @@ export function createOperations(ctx, store) {
       const repos = []
       for (const repo of store.repos()) {
         try {
-          repos.push(await derive(
-            repo,
-            store.settings(),
-            dependencySpec(profile.manifest, repo.packageName) !== undefined,
-            dependencySpec(profile.manifest, repo.packageName),
-          ))
+          repos.push(await derive(repo, store.settings(), profile))
         } catch (error) {
           repos.push({
             ...repo,
@@ -469,7 +476,7 @@ export function createOperations(ctx, store) {
       return { settings: saved }
     },
 
-    async install(id) {
+    async install(id, batch = false) {
       if (typeof id !== 'string' || id.length === 0) throw new OperationError('invalid-request', 'id is required')
       if (busy.has(id)) throw new OperationError('busy', id)
       busy.add(id)
@@ -477,8 +484,13 @@ export function createOperations(ctx, store) {
         const repo = store.find(id)
         if (repo === undefined) throw new OperationError('not-found', id)
         if (repo.packageName === INSTALLER_PACKAGE) throw new OperationError('operation-error', 'the installer cannot install itself')
+        const eligible = async () => {
+          const profile = await readProfile()
+          return trackedInstall(repo, dependencySpec(profile.manifest, repo.packageName), profile.dir)
+        }
+        if (batch && !(await eligible())) return { status: 'skipped' }
         const settings = store.settings()
-        await requireGit(settings.gitTimeoutMs)
+        if (!batch) await requireGit(settings.gitTimeoutMs)
         if (repo.url === undefined) throw new OperationError('no-remote-url', 'the entry has no git URL')
         const branch = repo.branch ?? 'main'
         const dir = cachePath(repo.url, settings.checkoutRoot)
@@ -499,10 +511,18 @@ export function createOperations(ctx, store) {
 
         const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3)
         if (!fetched.ok) throw new OperationError(fetched.timedOut ? 'timeout' : 'fetch-failed', fetched.stderr || fetched.message)
-        const moved = await checkoutRemote(dir, branch, settings.gitTimeoutMs)
+        const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
+          cwd: dir, timeout: settings.gitTimeoutMs,
+        })
+        if (!tip.ok) throw new OperationError(tip.timedOut ? 'timeout' : 'branch-missing', tip.stderr || tip.message)
+        const commit = tip.stdout.trim()
+        if (batch) {
+          const hasUpdate = repo.lastInstall.commit !== commit
+          await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
+          if (!hasUpdate) return { status: 'current' }
+        }
+        const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], { cwd: dir, timeout: settings.gitTimeoutMs })
         if (!moved.ok) throw new OperationError(moved.timedOut ? 'timeout' : 'branch-missing', moved.stderr || moved.message)
-        const current = await checkoutInfo(dir, settings.gitTimeoutMs, branch)
-        if (!current.ok) throw new OperationError(current.reason, current.detail)
 
         const archiveRoot = resolve(expandHome(settings.archiveRoot))
         const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
@@ -524,6 +544,7 @@ export function createOperations(ctx, store) {
           }
         }
 
+        if (batch && !(await eligible())) return { status: 'skipped' }
         const manager = ctx.get?.('pluginManager')
         if (manager === undefined || typeof manager.installBundle !== 'function') {
           throw new OperationError('no-plugin-manager', 'pluginManager service is not available')
@@ -532,7 +553,7 @@ export function createOperations(ctx, store) {
         let result
         try {
           result = await manager.installBundle(`file:${packed.tarball}`, {
-            enabled: true,
+            enabled: !batch, // Updating an existing package must not enable an unselected bundle.
             expected: { name: packed.manifest.name, version: packed.manifest.version },
           })
         } catch (error) {
@@ -550,8 +571,8 @@ export function createOperations(ctx, store) {
         const profile = await readProfile()
         const savedSpec = dependencySpec(profile.manifest, repo.packageName)
         if (savedSpec === undefined) throw new OperationError('install-failed', 'the profile does not list the package after installation')
-        if (!savedSpec.startsWith('file:') || dependencyPath(savedSpec, profile.dir) === undefined) {
-          throw new OperationError('install-failed', `the profile saved ${savedSpec}, not a local tarball`)
+        if (dependencyPath(savedSpec, profile.dir) !== resolve(packed.tarball)) {
+          throw new OperationError('install-failed', `the profile saved ${savedSpec}, not the new tarball`)
         }
 
         const moduleDir = join(profile.dir, 'node_modules', repo.packageName)
@@ -587,13 +608,17 @@ export function createOperations(ctx, store) {
         const lastInstall = {
           at: new Date().toISOString(),
           version: packed.manifest.version,
-          commit: current.commit,
+          commit,
           archive: packed.archiveDir,
           tarball: packed.tarball,
           application: result.application,
           restartReason: result.restartReason,
         }
-        await store.update(id, { lastInstall })
+        await store.update(id, {
+          lastInstall,
+          ...(batch ? { lastCheck: { at: new Date().toISOString(), hasUpdate: false } } : {}),
+        })
+        if (batch) return { status: 'updated', application: result.application }
 
         const enriched = await inspect(store, store.find(id))
         return settle(enriched, { result: installSummary(result), install: lastInstall })
@@ -667,6 +692,48 @@ export function createOperations(ctx, store) {
         if (suggestions.length >= 100) break
       }
       return { suggestions, scanned: Object.keys(dependencies).length }
+    },
+  }
+
+  return {
+    ...operations,
+    checkAll: mutation(operations.checkAll),
+    register: mutation(operations.register),
+    remove: mutation(operations.remove),
+    settings: mutation(operations.settings),
+    install: mutation((id) => operations.install(id)),
+    uninstall: mutation(operations.uninstall),
+    async updateAll() {
+      if (batchRunning || activeMutations > 0) throw new OperationError('busy')
+      batchRunning = true
+      try {
+        const profile = await readProfile()
+        const result = { updated: [], failed: [], skipped: [], current: 0 }
+        const candidates = []
+        for (const repo of store.repos()) {
+          const spec = dependencySpec(profile.manifest, repo.packageName)
+          if (repo.packageName === INSTALLER_PACKAGE || spec === undefined) continue
+          if (trackedInstall(repo, spec, profile.dir)) candidates.push(repo)
+          else result.skipped.push(repo.packageName)
+        }
+        if (candidates.length > 0) await requireGit(store.settings().gitTimeoutMs)
+        for (const repo of candidates) {
+          const { id, packageName } = repo
+          try {
+            const { status, application } = await operations.install(id, true)
+            if (status === 'current') result.current += 1
+            else if (status === 'updated') result.updated.push({ packageName, application })
+            else result.skipped.push(packageName)
+          } catch (error) {
+            const reason = error instanceof OperationError ? error.code : 'operation-error'
+            const detail = error instanceof OperationError ? error.detail : String(error)
+            result.failed.push({ packageName, reason, detail: detail?.slice(-6000) })
+          }
+        }
+        return result
+      } finally {
+        batchRunning = false
+      }
     },
   }
 }

@@ -21,9 +21,10 @@ async function renderPanel(t, repos = [], settings = {}) {
     switch (url.split('/').pop()) {
       case 'list': return Response.json({ ok: true, repos, settings })
       case 'scan': return Response.json({ ok: true, suggestions })
+      case 'update-all':
       case 'register': {
         const { promise, resolve } = Promise.withResolvers()
-        requests.push({ ...JSON.parse(options.body), respond: (body) => resolve(Response.json(body)) })
+        requests.push({ route: url.split('/').pop(), ...JSON.parse(options.body), respond: (body) => resolve(Response.json(body)) })
         return promise
       }
       default: throw new Error(`Unexpected route: ${url}`)
@@ -89,6 +90,31 @@ test('repository warnings remain visible with details closed', async (t) => {
   const summary = visibleText(view.root.findByType('article'))
   assert.match(summary, /Network unavailable/)
   assert.match(summary, /Last install requested a restart/)
+})
+
+// Small spec: one click refreshes remote commits and reports the full batch outcome.
+test('one-click update runs even with no cached updates and reports partial results', async (t) => {
+  const { view, requests, button } = await renderPanel(t, [{
+    id: 'alpha', packageName: 'alpha-plugin', installed: true, batchEligible: true,
+    status: 'current', flags: { hasUpdate: false, canInstall: true },
+  }])
+  const action = button('Update all')
+  assert.equal(action?.props.disabled, false)
+  await act(async () => action.props.onClick())
+  assert.deepEqual(requests.map((request) => request.route), ['update-all'])
+  assert.equal(button('Check for updates').props.disabled, true)
+  assert.equal(button('Reinstall').props.disabled, true)
+  assert.match(visibleText(view.root.findByProps({ role: 'status' })), /Checking and updating/)
+
+  await act(async () => requests[0].respond({
+    ok: true, updated: [{ packageName: 'alpha-plugin', application: 'restart-required' }], current: 0,
+    skipped: [], failed: [{ packageName: 'beta-plugin', reason: 'fetch-failed' }],
+  }))
+  const summary = visibleText(view.root.findByProps({ role: 'status' }))
+  assert.match(summary, /Updated: 1/)
+  assert.match(summary, /Restart required: 1/)
+  assert.match(summary, /beta-plugin.*Fetching the remote branch failed/)
+  assert.equal(button('Update all').props.disabled, false)
 })
 
 // Small regression: one Register click used to mark every scan result as registering.
