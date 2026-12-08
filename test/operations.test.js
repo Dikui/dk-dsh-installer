@@ -280,6 +280,30 @@ test('failed remote check survives reloading the repository list', async (t) => 
   assert.equal(recovered.lastCheck.error, undefined)
 })
 
+// Medium spec: one check covers every entry in registry order, and one
+// unreachable remote must not hide the other results.
+test('a repository check covers every entry and isolates a failed fetch', async (t) => {
+  const { operations, repo, base } = await bundleFixture(t)
+  const healthy = join(base, 'healthy')
+  await createBundle(healthy, 'healthy-plugin')
+  await operations.register({ url: repo })
+  await operations.register({ url: healthy })
+  git(repo, 'branch', '-m', 'main', 'unavailable')
+
+  const { repos } = await operations.checkAll()
+  assert.deepEqual(repos.map((item) => item.packageName), ['demo-plugin', 'healthy-plugin'])
+  assert.equal(repos[0].status, 'error')
+  assert.ok(repos[0].lastCheck.error)
+  assert.equal(repos[1].status, 'not-installed')
+  assert.equal(repos[1].lastCheck.error, undefined)
+  for (const item of repos) assert.ok(!Number.isNaN(Date.parse(item.lastCheck.at)))
+
+  const listed = (await operations.list()).repos
+  assert.deepEqual(listed.map((item) => item.packageName), ['demo-plugin', 'healthy-plugin'])
+  assert.ok(listed[0].lastCheck.error)
+  assert.equal(listed[1].lastCheck.error, undefined)
+})
+
 // Medium spec: another request cannot mutate the profile or cache while a batch owns it.
 test('batch update rejects overlapping installer mutations', async (t) => {
   const { operations, repo, manager } = await bundleFixture(t)

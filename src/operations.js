@@ -39,6 +39,32 @@ const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
 const operationLocks = globalThis[Symbol.for('dk-dsh-installer.operation-locks')] ??= new Map()
 const SKIP_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache', '.next', '.turbo', '.output'])
 
+// Remote checks are independent; a small pool keeps a long registry from costing
+// one network round trip per entry without hammering the same host.
+const CHECK_CONCURRENCY = 6
+
+/**
+ * Map items with bounded concurrency, preserving input order in the result.
+ * @template T, R
+ * @param {T[]} items - Inputs.
+ * @param {number} limit - Maximum in-flight operations.
+ * @param {(item: T, index: number) => Promise<R>} run - Worker.
+ * @returns {Promise<R[]>} Results in input order.
+ */
+async function mapLimit(items, limit, run) {
+  const results = new Array(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      results[index] = await run(items[index], index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return results
+}
+
 export class OperationError extends Error {
   /**
    * @param {string} code - Stable reason code the page translates.
@@ -463,24 +489,40 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     },
 
     async checkAll() {
+      const settings = store.settings()
       const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
-      if (entries.length > 0) await requireGit(store.settings().gitTimeoutMs)
-      const repos = []
-      for (const current of entries) {
-        let repo = current
-        let fetchError
-        try {
-          const fetched = current.url === undefined
-            ? { ok: false, stderr: 'the entry has no git URL' }
-            : await fetchBranch(
-              cachePath(current.url, store.settings().checkoutRoot),
+      if (entries.length > 0) await requireGit(settings.gitTimeoutMs)
+      // Entries sharing a clone directory must not fetch into it at the same
+      // time, so group by directory and keep each group sequential.
+      const groups = new Map()
+      for (const [index, current] of entries.entries()) {
+        const key = current.url === undefined ? `missing:${index}` : cachePath(current.url, settings.checkoutRoot)
+        groups.set(key, [...(groups.get(key) ?? []), index])
+      }
+      const fetched = new Array(entries.length)
+      await mapLimit([...groups.values()], CHECK_CONCURRENCY, async (indices) => {
+        for (const index of indices) {
+          const current = entries[index]
+          try {
+            if (current.url === undefined) {
+              fetched[index] = { ok: false, error: 'the entry has no git URL' }
+              continue
+            }
+            const result = await fetchBranch(
+              cachePath(current.url, settings.checkoutRoot),
               current.branch ?? 'main',
-              store.settings().gitTimeoutMs * 3,
+              settings.gitTimeoutMs * 3,
             )
-          if (!fetched.ok) fetchError = fetched.stderr || fetched.message || 'fetch-failed'
-        } catch (error) {
-          fetchError = error instanceof Error ? error.message : String(error)
+            fetched[index] = result.ok ? { ok: true } : { ok: false, error: result.stderr || result.message || 'fetch-failed' }
+          } catch (error) {
+            fetched[index] = { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
         }
+      })
+      const repos = []
+      for (const [index, current] of entries.entries()) {
+        let repo = current
+        const fetchError = fetched[index].ok ? undefined : fetched[index].error
         const lastCheck = {
           at: new Date().toISOString(),
           ...(fetchError === undefined ? {} : { error: fetchError }),
