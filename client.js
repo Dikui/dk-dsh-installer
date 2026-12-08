@@ -12,7 +12,6 @@ window.__ModuleLoader__.load({
     const messages = {
       en: {
         title: 'Local plugin installer',
-        subtitle: 'Builds and installs from the remote branch. Local working trees are never installed.',
         loading: 'Loading…',
         loadFailed: 'Could not load the installer registry.',
         retry: 'Retry',
@@ -63,10 +62,9 @@ window.__ModuleLoader__.load({
         checked: 'Checked',
         never: 'Never',
         installed: 'Installed',
-        notInstalled: 'Not installed yet',
         version: 'Version',
         commit: 'Commit',
-        install: 'Build and install',
+        install: 'Install',
         installing: 'Installing…',
         uninstall: 'Uninstall',
         uninstalling: 'Uninstalling…',
@@ -75,7 +73,6 @@ window.__ModuleLoader__.load({
         removeBody: 'This only removes the registry entry. The installed plugin and the clone cache are left alone.',
         uninstallTitle: 'Uninstall this plugin?',
         uninstallBody: 'The package is removed from the current profile through the plugin manager. The clone cache and tarball archives are kept.',
-        updateHint: 'The remote branch moved past the installed commit. Rebuild and install to pick it up.',
         error: 'Error',
         requestFailed: 'The request failed.',
         reasonInvalidRequest: 'The request was invalid.',
@@ -126,13 +123,14 @@ window.__ModuleLoader__.load({
         lastInstall: 'Last install',
         remote: 'Remote',
         buildCommand: 'Build command',
-        noBuild: 'No build command',
-        reinstall: 'Rebuild and install',
-        missingHint: 'The clone cache is missing. Installing clones it again first.',
+        reinstall: 'Reinstall',
+        update: 'Update',
+        details: 'Details and actions',
+        lastRestart: 'Last install requested a restart',
+        working: 'Working…',
       },
       zh: {
         title: '本地插件安装器',
-        subtitle: '从远端分支构建安装，不读取本地开发目录。',
         loading: '加载中…',
         loadFailed: '无法读取安装器注册表。',
         retry: '重试',
@@ -183,10 +181,9 @@ window.__ModuleLoader__.load({
         checked: '检查时间',
         never: '从未',
         installed: '已安装',
-        notInstalled: '尚未安装',
         version: '版本',
         commit: '提交',
-        install: '从远端构建安装',
+        install: '安装',
         installing: '安装中…',
         uninstall: '卸载',
         uninstalling: '卸载中…',
@@ -195,7 +192,6 @@ window.__ModuleLoader__.load({
         removeBody: '只删除注册表记录，不卸载已安装的插件，也不删除克隆缓存。',
         uninstallTitle: '卸载这个插件？',
         uninstallBody: '将通过插件管理器从当前 profile 移除该包。克隆缓存和归档都会保留。',
-        updateHint: '远端分支已有新提交，重新构建安装即可更新。',
         error: '错误',
         requestFailed: '请求失败。',
         reasonInvalidRequest: '请求格式不正确。',
@@ -246,9 +242,11 @@ window.__ModuleLoader__.load({
         lastInstall: '上次安装',
         remote: '远端',
         buildCommand: '构建命令',
-        noBuild: '无构建命令',
-        reinstall: '重新构建安装',
-        missingHint: '缓存克隆不存在，安装时会先重新克隆。',
+        reinstall: '重新安装',
+        update: '更新',
+        details: '详情与管理',
+        lastRestart: '上次安装要求重启',
+        working: '处理中…',
       },
     }
 
@@ -256,7 +254,7 @@ window.__ModuleLoader__.load({
       .dki-page { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
       .dki-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 24px 14px; border-bottom: 1px solid var(--dsw-alias-border-l2); flex-wrap: wrap; }
       .dki-heading h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; }
-      .dki-heading p { margin: 5px 0 0; font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-secondary); max-width: 720px; }
+      .dki-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
       .dki-header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .dki-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 40px; }
       .dki-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
@@ -287,28 +285,24 @@ window.__ModuleLoader__.load({
       .dki-btn-danger { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); background: transparent; }
       .dki-list { display: grid; gap: 10px; }
       .dki-card { border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); border-radius: var(--dsw-radius-lg); padding: 14px; }
-      .dki-card-head { display: flex; align-items: inline-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .dki-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
       .dki-card-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-      .dki-package { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-      .dki-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; font-size: 11px; line-height: 1.5; border: 1px solid transparent; white-space: nowrap; }
+      .dki-package { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+      .dki-version { font-size: 14px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+      .dki-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; font-size: 13px; line-height: 1.5; border: 1px solid transparent; white-space: nowrap; }
       .dki-badge-ok { color: var(--dsw-alias-state-success-primary, #2f8a4b); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent); }
       .dki-badge-update { color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent); }
       .dki-badge-warn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent); }
       .dki-badge-danger { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
       .dki-badge-muted { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
-      .dki-card-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
-      .dki-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-      .dki-meta strong { font-weight: 500; color: var(--dsw-alias-label-primary); }
-      .dki-path, .dki-remote { margin-top: 7px; font-size: 12px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-      .dki-path code, .dki-remote code, .dki-install-note code { font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
-      .dki-note { margin-top: 9px; border-radius: 8px; padding: 7px 10px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+      .dki-details { margin-top: 8px; font-size: 14px; }
+      .dki-details summary { width: fit-content; cursor: pointer; color: var(--dsw-alias-label-secondary); }
+      .dki-details dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px 16px; line-height: 1.5; overflow-wrap: anywhere; }
+      .dki-details dt { color: var(--dsw-alias-label-secondary); }
+      .dki-details dd { margin: 0; }
+      .dki-note { margin-top: 9px; border-radius: 8px; padding: 7px 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
       .dki-note-warn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); }
-      .dki-note-info { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
       .dki-note-error { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); white-space: pre-wrap; }
-      .dki-install-note { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-      .dki-install-note .dki-app { color: var(--dsw-alias-brand-primary); }
-      .dki-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
-      .dki-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
       .dki-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .dki-empty { border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); padding: 42px 20px; text-align: center; color: var(--dsw-alias-label-secondary); }
       .dki-empty h2 { margin: 0 0 6px; color: var(--dsw-alias-label-primary); font-size: 15px; }
@@ -467,48 +461,37 @@ window.__ModuleLoader__.load({
       onUninstall,
       onRemove,
     }) {
-      const flags = repo.flags ?? {}
       const installed = repo.installed === true
-      const hasUpdate = flags.hasUpdate === true
-      const canInstall = flags.canInstall === true && !busy
+      const version = repo.packageVersion ?? repo.installedVersion
       const lastInstall = repo.lastInstall
+      const action = repo.flags?.hasUpdate ? 'update' : installed ? 'reinstall' : 'install'
+      const facts = [
+        ['branch', repo.branch],
+        ['remote', repo.url],
+        ['checkoutRoot', repo.dir],
+        ['commit', repo.commit && shortCommit(repo.commit)],
+        ['lastCheck', formatDate(repo.lastCheck?.at, tr)],
+        ['buildCommand', repo.buildCommand],
+        ['lastInstall', lastInstall && [
+          `v${lastInstall.version}`, formatDate(lastInstall.at, tr),
+          lastInstall.commit && shortCommit(lastInstall.commit), lastInstall.application,
+        ].filter(Boolean).join(' · ')],
+        ['archive', lastInstall?.archive],
+      ]
       return h('article', { className: 'dki-card' },
         h('div', { className: 'dki-card-head' },
           h('div', { className: 'dki-card-title' },
             h('span', { className: 'dki-package' }, repo.packageName),
+            version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
             h(StatusBadge, { repo, tr })),
-          h('div', { className: 'dki-card-actions' },
-            installed ? h('button', {
-              type: 'button',
-              className: 'dki-btn dki-btn-ghost dki-btn-danger',
-              disabled: busy,
-              onClick: onUninstall,
-            }, tr('uninstall')) : null,
-            h('button', {
-              type: 'button',
-              className: 'dki-btn dki-btn-ghost',
-              disabled: busy,
-              onClick: onRemove,
-            }, tr('remove')))),
-        h('div', { className: 'dki-meta' },
-          h('span', null, `${tr('branch')}: `, h('strong', null, repo.branch === undefined || repo.branch === 'HEAD' ? '—' : repo.branch)),
-          h('span', null, `${tr('version')}: `, h('strong', null, repo.packageVersion ?? repo.installedVersion ?? '—')),
-          h('span', null, `${tr('lastCheck')}: `, h('strong', null, formatDate(repo.lastCheck?.at, tr))),
-          repo.commit !== undefined && repo.commit.length > 0
-            ? h('span', null, `${tr('commit')}: `, h('strong', null, shortCommit(repo.commit)))
-            : null),
-        repo.dir !== undefined && repo.dir.length > 0
-          ? h('div', { className: 'dki-path' }, h('code', null, repo.dir))
-          : null,
-        repo.url !== undefined && repo.url.length > 0
-          ? h('div', { className: 'dki-remote' }, `${tr('remote')}: `, h('code', null, repo.url))
-          : null,
-
-        hasUpdate
-          ? h('div', { className: 'dki-note dki-note-info' }, tr('updateHint'))
-          : null,
-        repo.status === 'missing'
-          ? h('div', { className: 'dki-note dki-note-warn' }, tr('missingHint'))
+          h('button', {
+            type: 'button', className: 'dki-btn dki-btn-primary',
+            disabled: busy || repo.flags?.canInstall !== true,
+            onClick: onInstall,
+          }, tr(busy ? 'working' : action))),
+        installed && lastInstall?.application === 'restart-required'
+          ? h('div', { className: 'dki-note dki-note-warn' }, tr('lastRestart'),
+            lastInstall.restartReason ? ` · ${lastInstall.restartReason}` : null)
           : null,
         repo.fetchError !== undefined
           ? h('div', { className: 'dki-note dki-note-error' }, `${tr('error')}: ${repo.fetchError}`)
@@ -522,28 +505,17 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dki-note dki-note-error' }, `${tr('lastCheck')}: ${repo.lastCheck.error}`)
           : null,
 
-        lastInstall !== undefined
-          ? h('div', { className: 'dki-install-note' },
-            h('span', null, `${tr('lastInstall')}: v${lastInstall.version} · ${formatDate(lastInstall.at, tr)}`),
-            h('span', null, `${tr('commit')}: `, h('code', null, shortCommit(lastInstall.commit))),
-            h('span', null, `${tr('archive')}: `, h('code', null, lastInstall.archive ?? '—')),
-            lastInstall.application !== undefined
-              ? h('span', { className: 'dki-app' }, lastInstall.application)
-              : null,
-            lastInstall.restartReason !== undefined
-              ? h('span', { className: 'dki-muted' }, `(${lastInstall.restartReason})`)
-              : null)
-          : h('div', { className: 'dki-install-note' }, tr('notInstalled')),
-
-        h('div', { className: 'dki-card-foot' },
-          h('span', { className: 'dki-muted' }, repo.buildCommand ? `${tr('buildCommand')}: ${repo.buildCommand}` : tr('noBuild')),
+        h('details', { className: 'dki-details' },
+          h('summary', null, tr('details')),
+          h('dl', null, facts.filter(([, value]) => value).map(([key, value]) =>
+            h(React.Fragment, { key }, h('dt', null, tr(key)), h('dd', null, value)))),
           h('div', { className: 'dki-actions' },
+            installed ? h('button', {
+              type: 'button', className: 'dki-btn dki-btn-danger', disabled: busy, onClick: onUninstall,
+            }, tr('uninstall')) : null,
             h('button', {
-              type: 'button',
-              className: 'dki-btn dki-btn-primary',
-              disabled: !canInstall,
-              onClick: onInstall,
-            }, busy ? tr('installing') : installed ? tr('reinstall') : tr('install')))))
+              type: 'button', className: 'dki-btn', disabled: busy, onClick: onRemove,
+            }, tr('remove')))))
     }
 
     function InstallerPanel({ tr }) {
@@ -847,10 +819,7 @@ window.__ModuleLoader__.load({
         h('header', { className: 'dki-header' },
           h('div', { className: 'dki-heading' },
             h('h1', null, tr('title')),
-            h('p', null, tr('subtitle')),
-            profileName.length > 0
-              ? h('p', { className: 'dki-muted' }, `Profile: ${profileName} · ${data.profile.dir}`)
-              : null),
+            profileName ? h('span', { className: 'dki-version', title: data.profile.dir }, `Profile: ${profileName}`) : null),
           h('div', { className: 'dki-header-actions' },
             h('button', {
               type: 'button',

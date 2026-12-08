@@ -1,11 +1,10 @@
 {
   "meta": {
     "title": "Local plugin installer",
-    "description": "Register remote git plugin repositories, track commits on their remote branch, and install built tarballs into the current profile.",
+    "description": "Open Local plugin installer in the sidebar to register a Git repository, check for updates, and install from its remote branch.",
     "detail": "docs/DETAIL.md"
   },
   "title": "Local plugin installer",
-  "subtitle": "Builds and installs from the remote branch. Local working trees are never installed.",
   "loading": "Loading…",
   "loadFailed": "Could not load the installer registry.",
   "retry": "Retry",
@@ -56,10 +55,9 @@
   "checked": "Checked",
   "never": "Never",
   "installed": "Installed",
-  "notInstalled": "Not installed yet",
   "version": "Version",
   "commit": "Commit",
-  "install": "Build and install",
+  "install": "Install",
   "installing": "Installing…",
   "uninstall": "Uninstall",
   "uninstalling": "Uninstalling…",
@@ -68,7 +66,6 @@
   "removeBody": "This only removes the registry entry. The installed plugin and the clone cache are left alone.",
   "uninstallTitle": "Uninstall this plugin?",
   "uninstallBody": "The package is removed from the current profile through the plugin manager. The clone cache and tarball archives are kept.",
-  "updateHint": "The remote branch moved past the installed commit. Rebuild and install to pick it up.",
   "error": "Error",
   "requestFailed": "The request failed.",
   "reasonInvalidRequest": "The request was invalid.",
@@ -113,7 +110,9 @@
   "lastInstall": "Last install",
   "remote": "Remote",
   "buildCommand": "Build command",
-  "noBuild": "No build command",
-  "reinstall": "Rebuild and install",
-  "missingHint": "The clone cache is missing. Installing clones it again first."
+  "reinstall": "Reinstall",
+  "details": "Details and actions",
+  "update": "Update",
+  "lastRestart": "Last install requested a restart",
+  "working": "Working…"
 }

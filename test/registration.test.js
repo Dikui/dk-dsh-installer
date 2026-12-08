@@ -6,7 +6,7 @@ import React from 'react'
 import { act, create } from 'react-test-renderer'
 
 // Exercise the real panel via its public slot, substituting the host services and HTTP API.
-async function openPanel(t) {
+async function renderPanel(t, repos = []) {
   const suggestions = ['alpha', 'beta'].map((packageName) => ({
     packageName, spec: `file:${packageName}`, found: true, url: `https://example.com/${packageName}.git`,
   }))
@@ -19,7 +19,7 @@ async function openPanel(t) {
   }
   const fetch = async (url, options) => {
     switch (url.split('/').pop()) {
-      case 'list': return Response.json({ ok: true, repos: [], settings: {} })
+      case 'list': return Response.json({ ok: true, repos, settings: {} })
       case 'scan': return Response.json({ ok: true, suggestions })
       case 'register': {
         const { promise, resolve } = Promise.withResolvers()
@@ -43,11 +43,53 @@ async function openPanel(t) {
   const formButton = () => view.root.findByProps({ type: 'submit' })
   const urlInput = () => view.root.findByType('form').findAllByType('input')[0]
 
+  return { view, suggestions, requests, button, rows, rowButton, formButton, urlInput }
+}
+
+async function openPanel(t) {
+  const { view, suggestions, requests, button, rows, rowButton, formButton, urlInput } = await renderPanel(t)
   await act(async () => button('Register a repository').props.onClick())
   await act(async () => urlInput().props.onChange({ target: { value: 'draft' } }))
   await act(async () => button('Scan installed plugins').props.onClick())
   return { view, suggestions, requests, rows, rowButton, formButton, urlInput }
 }
+
+// Small spec: the compact list keeps routine technical data behind a disclosure.
+// Model the native closed-details visibility rule, not browser layout.
+function visibleText(node) {
+  if (typeof node === 'string') return node
+  const children = node.type === 'details' && !node.props.open
+    ? node.children.filter((child) => child.type === 'summary') : node.children
+  return (children ?? []).map(visibleText).join(' ')
+}
+
+test('repository details stay available without crowding the update action', async (t) => {
+  const repo = {
+    id: 'alpha', packageName: 'alpha-plugin', installed: true, packageVersion: '1.2.0',
+    status: 'update-available', flags: { hasUpdate: true, canInstall: true },
+    dir: '/cache/alpha', buildCommand: 'npm run build',
+  }
+  const { view } = await renderPanel(t, [repo])
+  const card = view.root.findByType('article')
+  const summary = visibleText(card)
+  for (const text of ['alpha-plugin', 'v1.2.0', 'Remote update', 'Update', 'Details and actions']) assert.ok(summary.includes(text), text)
+  const details = card.findByType('details')
+  for (const text of [repo.dir, repo.buildCommand, 'Uninstall', 'Remove from list']) {
+    assert.ok(!summary.includes(text), text)
+    assert.ok(details.children.some((child) => visibleText(child).includes(text)), text)
+  }
+})
+
+test('repository warnings remain visible with details closed', async (t) => {
+  const { view } = await renderPanel(t, [{
+    id: 'beta', packageName: 'beta-plugin', installed: true, status: 'error',
+    lastCheck: { error: 'Network unavailable' },
+    lastInstall: { version: '1.0.0', application: 'restart-required' },
+  }])
+  const summary = visibleText(view.root.findByType('article'))
+  assert.match(summary, /Network unavailable/)
+  assert.match(summary, /Last install requested a restart/)
+})
 
 // Small regression: one Register click used to mark every scan result as registering.
 test('registration feedback stays with the selected scan result', async (t) => {

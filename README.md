@@ -27,8 +27,8 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 1. **登记**：填写插件的 git 地址（可选分支，默认 `main`；可选构建命令）。仓库会克隆到设置中的 `checkoutRoot`。重复登记同一包名会被拒绝。
 2. **检查**：默认自动检测——页面打开时执行一次 `git fetch`，页面保持可见时按设置的间隔继续检测（默认 10 分钟；在设置中改为 0 则只在手动点“检查更新”时检测）。更新只提示，不会自动拉取。
 3. **安装**：
-   - 未安装或远端有新提交时，点 **从远端构建安装**：先 `git fetch` 并切到 `origin/<branch>` 的最新提交，再构建、打包、安装。
-   - 想重装当前远端版本时，点 **重装**。
+   - 点 **安装** 或 **更新**：先 `git fetch` 并切到 `origin/<branch>` 的最新提交，再构建、打包、安装。
+   - 想重装当前远端版本时，点 **重新安装**。
    - 安装前会校验克隆的 origin 与登记地址一致、tarball 是否包含 `dsh.bundle.patch`、安装后的 profile 依赖是否指向 tgz。
 4. **卸载**：卸载会调用官方 `pluginManager.removeBundle`；**移出列表**只删除登记，不卸载，也不删除克隆缓存。
 5. **设置**：归档目录、克隆缓存目录（`checkoutRoot`）、扫描目录、超时、默认构建命令和自动检测间隔都可以在页面里修改。
@@ -39,6 +39,8 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 - Node.js 22.19 及以上。
 - `git`、`npm`、`tar` 在 PATH 或常见 Homebrew 路径下可用。插件会主动解析这些命令的绝对路径。
 - 私有仓库依赖本机已有的 git 凭据/SSH；插件不存储 token，SSH 以 `BatchMode=yes`、`ConnectTimeout=15` 非交互执行。
+
+完整的[状态说明与安装流程](docs/GUIDE.md)可按需查阅。
 
 ## 数据与归档
 
