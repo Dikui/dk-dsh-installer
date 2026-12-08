@@ -31,6 +31,7 @@ export function apply(ctx) {
     remove: (operations, body) => operations.remove(body.id),
     check: (operations) => operations.checkAll(),
     'update-all': (operations) => operations.updateAll(),
+    'update-installer': (operations, body) => operations.updateInstaller(body.commit),
     install: (operations, body) => operations.install(body.id),
     uninstall: (operations, body) => operations.uninstall(body.id),
     scan: (operations) => operations.scan(),

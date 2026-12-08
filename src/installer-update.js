@@ -1,0 +1,84 @@
+import manifest from '../package.json' with { type: 'json' }
+
+export const INSTALLER_PACKAGE = manifest.name
+export const INSTALLER_VERSION = manifest.version
+const REPO = 'Dikui/dk-dsh-installer'
+const MAIN = 'refs/heads/main'
+const MAX_RESPONSE_BYTES = 64 * 1024
+const TIMEOUT_MS = 8000
+
+export function isFullCommit(value) {
+  return typeof value === 'string' && value.length === 40 && /^[a-f0-9]{40}$/.test(value) && /[1-9a-f]/.test(value)
+}
+
+export function pinnedInstallerSpec(commit) {
+  return `github:${REPO}#${commit}`
+}
+
+// Compare SemVer precedence, including prereleases, ignoring any build metadata.
+const number = /^(?:0|[1-9]\d*)$/
+function parseVersion(value) {
+  if (typeof value !== 'string' || value.length > 256) return undefined
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value)
+  if (!match || match[0] !== value) return undefined
+  const prerelease = match[4]?.split('.') ?? []
+  if (prerelease.some((part) => /^\d+$/.test(part) && !number.test(part))) return undefined
+  return { core: match.slice(1, 4), prerelease }
+}
+
+export function compareVersions(left, right) {
+  const a = parseVersion(left)
+  const b = parseVersion(right)
+  if (!a || !b) throw new Error('invalid Installer package version')
+  const compare = (x, y) => x > y ? 1 : x < y ? -1 : 0
+  const numeric = (x, y) => compare(x.length, y.length) || compare(x, y)
+  for (const i of [0, 1, 2]) {
+    const order = numeric(a.core[i], b.core[i])
+    if (order) return order
+  }
+  if (!a.prerelease.length || !b.prerelease.length) return compare(!a.prerelease.length, !b.prerelease.length)
+  for (let i = 0; i < Math.min(a.prerelease.length, b.prerelease.length); i += 1) {
+    const x = a.prerelease[i]
+    const y = b.prerelease[i]
+    const nx = number.test(x)
+    const ny = number.test(y)
+    const order = nx && ny ? numeric(x, y) : compare(ny, nx) || compare(x, y)
+    if (order) return order
+  }
+  return compare(a.prerelease.length, b.prerelease.length)
+}
+
+async function getJson(fetchInstaller, url, signal) {
+  const response = await fetchInstaller(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error(`GitHub returned HTTP ${response.status}`)
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let size = 0
+  let text = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return JSON.parse(text + decoder.decode())
+      size += value.byteLength
+      if (size > MAX_RESPONSE_BYTES) throw new Error('GitHub response is too large')
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    await reader.cancel()
+  }
+}
+
+export async function readUpstreamInstaller(fetchInstaller) {
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const tip = await getJson(fetchInstaller, `https://api.github.com/repos/${REPO}/git/ref/heads/main`, signal)
+  const commit = tip?.object?.sha
+  if (tip?.ref !== MAIN || tip?.object?.type !== 'commit' || !isFullCommit(commit)) {
+    throw new Error('GitHub did not return a full Installer main commit')
+  }
+  const packageJson = await getJson(fetchInstaller, `https://raw.githubusercontent.com/${REPO}/${commit}/package.json`, signal)
+  if (packageJson?.name !== INSTALLER_PACKAGE) throw new Error('unexpected Installer package name')
+  return { commit, manifest: packageJson }
+}

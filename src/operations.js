@@ -24,10 +24,19 @@ import {
   sameRemote,
   listTarballEntries,
 } from './git.js'
+import {
+  compareVersions,
+  INSTALLER_PACKAGE,
+  INSTALLER_VERSION,
+  isFullCommit,
+  pinnedInstallerSpec,
+  readUpstreamInstaller,
+} from './installer-update.js'
 
-const INSTALLER_PACKAGE = 'dk-dsh-installer'
 // Process start stays stable across Client refreshes and Host plugin reloads.
 const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
+// A successful self-install can reload this module before the old request settles.
+const operationLocks = globalThis[Symbol.for('dk-dsh-installer.operation-locks')] ??= new Map()
 const SKIP_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache', '.next', '.turbo', '.output'])
 
 export class OperationError extends Error {
@@ -290,23 +299,93 @@ async function inspect(store, repo) {
  * Operations exposed to the page.
  * @param {{ logger?: { warn?: (message: string) => void } }} ctx - Host context.
  * @param {any} store - Registry store.
+ * @param {{ fetchInstaller?: typeof fetch }} [transport] - Installer check transport.
  * @returns {Record<string, any>} Operations.
  */
-export function createOperations(ctx, store) {
+export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch } = {}) {
   const busy = new Set()
-  let activeMutations = 0
-  let batchRunning = false
+  const profileDir = resolve(profileDirectory())
+  let installer = { version: INSTALLER_VERSION, status: 'unchecked' }
+  let lastInstall
+  let checkingInstaller = false
 
-  // Let a batch own the managed caches and profile mutations for its full run.
-  const mutation = (run) => async (...args) => {
-    if (batchRunning) throw new OperationError('busy')
-    activeMutations += 1
+  const lock = (exclusive, run) => async (...args) => {
+    const state = operationLocks.get(profileDir) ?? { active: 0, exclusive: false }
+    if (state.exclusive || (exclusive && state.active > 0)) throw new OperationError('busy')
+    state.active += 1
+    state.exclusive = exclusive
+    operationLocks.set(profileDir, state)
     try {
       return await run(...args)
     } finally {
-      activeMutations -= 1
+      if (--state.active === 0) operationLocks.delete(profileDir)
     }
   }
+  const mutation = (run) => lock(false, run)
+  const exclusiveMutation = (run) => lock(true, run)
+
+  const setInstaller = (status, extra) => (installer = {
+    version: INSTALLER_VERSION, status, ...extra,
+    ...(lastInstall === undefined ? {} : { lastUpdate: lastInstall }),
+  })
+
+  // Use both the running version and the profile's on-disk version as lower bounds:
+  // the manager can save an update without reloading this Host until a restart.
+  const savedInstallerVersion = async () => {
+    const result = await readJson(join(profileDir, 'node_modules', INSTALLER_PACKAGE, 'package.json'))
+    if (!result.ok && result.reason === 'no-manifest') return INSTALLER_VERSION
+    if (!result.ok || result.value?.name !== INSTALLER_PACKAGE) throw new Error('could not read the saved Installer manifest')
+    return result.value.version
+  }
+
+  const newerThanInstalled = async (version) => {
+    const savedVersion = await savedInstallerVersion()
+    return [INSTALLER_VERSION, savedVersion, lastInstall?.targetVersion ?? INSTALLER_VERSION]
+      .map((installed) => compareVersions(version, installed)).every((order) => order > 0)
+  }
+
+  const checkInstaller = async () => {
+    setInstaller('checking')
+    try {
+      const { commit, manifest } = await readUpstreamInstaller(fetchInstaller)
+      bundlePatchFiles(manifest)
+      return await newerThanInstalled(manifest.version)
+        ? setInstaller('update-available', { candidate: { version: manifest.version, commit } })
+        : setInstaller('current')
+    } catch (error) {
+      return setInstaller('check-error', { detail: String(error?.detail ?? error?.message ?? error).slice(-1000) })
+    }
+  }
+
+  const updateInstaller = exclusiveMutation(async (commit) => {
+    if (!isFullCommit(commit)) throw new OperationError('invalid-request', 'a full commit is required')
+    const candidate = installer.candidate
+    if (candidate?.commit !== commit) throw new OperationError('installer-check-required')
+    setInstaller('installing')
+    try {
+      if (!(await newerThanInstalled(candidate.version))) throw new OperationError('installer-check-required')
+      const manager = ctx.get?.('pluginManager')
+      if (typeof manager?.installBundle !== 'function') throw new OperationError('no-plugin-manager')
+      const result = await manager.installBundle(pinnedInstallerSpec(commit), {
+        expected: { name: INSTALLER_PACKAGE, version: candidate.version }, enabled: true,
+      })
+      if (!['applied', 'restart-required', 'overridden'].includes(result?.application) || result?.error !== undefined) {
+        const diagnostic = result?.error?.diagnostic ?? result?.error?.code ?? result?.packageResult?.output
+        const detail = [diagnostic, result?.pendingBuilds?.join(', ')].filter(Boolean).join('\n').slice(-6000)
+        if (result?.stage === 'enable' && result.version === candidate.version) {
+          // Package installation succeeded, but DSH could not enable it.
+          lastInstall = { status: 'enable-failed', targetVersion: candidate.version, detail }
+        }
+        throw new OperationError(result?.pendingBuilds?.length ? 'installer-build-approval' : 'install-failed', detail)
+      }
+      lastInstall = { status: result.application, targetVersion: candidate.version }
+      return { installer: setInstaller('current') }
+    } catch (error) {
+      setInstaller('unchecked')
+      if (error instanceof OperationError) throw error
+      throw new OperationError('install-failed', String(error?.message ?? error).slice(-6000))
+    }
+  })
 
   const settle = async (repo, extra = {}) => {
     const profile = await readProfile()
@@ -336,13 +415,15 @@ export function createOperations(ctx, store) {
         registryPath: store.path,
         settings: store.settings(),
         repos,
+        installer,
       }
     },
 
     async checkAll() {
-      await requireGit(store.settings().gitTimeoutMs)
+      const entries = store.repos()
+      if (entries.length > 0) await requireGit(store.settings().gitTimeoutMs)
       const repos = []
-      for (const current of store.repos()) {
+      for (const current of entries) {
         let repo = current
         let fetchError
         try {
@@ -703,44 +784,50 @@ export function createOperations(ctx, store) {
 
   return {
     ...operations,
-    checkAll: mutation(operations.checkAll),
+    checkAll: mutation(async () => {
+      if (checkingInstaller) throw new OperationError('busy')
+      checkingInstaller = true
+      try {
+        // Keep the check under the mutation lock until both paths have settled, even on errors.
+        const [reposResult, installerResult] = await Promise.allSettled([operations.checkAll(), checkInstaller()])
+        if (reposResult.status === 'rejected') throw reposResult.reason
+        return { ...reposResult.value, installer: installerResult.value }
+      } finally {
+        checkingInstaller = false
+      }
+    }),
+    updateInstaller,
     register: mutation(operations.register),
     remove: mutation(operations.remove),
     settings: mutation(operations.settings),
     install: mutation((id) => operations.install(id)),
     uninstall: mutation(operations.uninstall),
-    async updateAll() {
-      if (batchRunning || activeMutations > 0) throw new OperationError('busy')
-      batchRunning = true
-      try {
-        const profile = await readProfile()
-        const result = { updated: [], failed: [], skipped: [], current: 0 }
-        const candidates = []
-        for (const repo of store.repos()) {
-          const spec = dependencySpec(profile.manifest, repo.packageName)
-          if (repo.packageName === INSTALLER_PACKAGE || spec === undefined) continue
-          if (trackedInstall(repo, spec, profile.dir)) candidates.push(repo)
-          else result.skipped.push(repo.packageName)
-        }
-        if (candidates.length > 0) await requireGit(store.settings().gitTimeoutMs)
-        for (const repo of candidates) {
-          const { id, packageName } = repo
-          try {
-            const { status, application } = await operations.install(id, true)
-            if (status === 'current') result.current += 1
-            else if (status === 'updated') result.updated.push({ packageName, application })
-            else result.skipped.push(packageName)
-          } catch (error) {
-            const reason = error instanceof OperationError ? error.code : 'operation-error'
-            const detail = error instanceof OperationError ? error.detail : String(error)
-            result.failed.push({ packageName, reason, detail: detail?.slice(-6000) })
-          }
-        }
-        return result
-      } finally {
-        batchRunning = false
+    updateAll: exclusiveMutation(async () => {
+      const profile = await readProfile()
+      const result = { updated: [], failed: [], skipped: [], current: 0 }
+      const candidates = []
+      for (const repo of store.repos()) {
+        const spec = dependencySpec(profile.manifest, repo.packageName)
+        if (repo.packageName === INSTALLER_PACKAGE || spec === undefined) continue
+        if (trackedInstall(repo, spec, profile.dir)) candidates.push(repo)
+        else result.skipped.push(repo.packageName)
       }
-    },
+      if (candidates.length > 0) await requireGit(store.settings().gitTimeoutMs)
+      for (const repo of candidates) {
+        const { id, packageName } = repo
+        try {
+          const { status, application } = await operations.install(id, true)
+          if (status === 'current') result.current += 1
+          else if (status === 'updated') result.updated.push({ packageName, application })
+          else result.skipped.push(packageName)
+        } catch (error) {
+          const reason = error instanceof OperationError ? error.code : 'operation-error'
+          const detail = error instanceof OperationError ? error.detail : String(error)
+          result.failed.push({ packageName, reason, detail: detail?.slice(-6000) })
+        }
+      }
+      return result
+    }),
   }
 }
 

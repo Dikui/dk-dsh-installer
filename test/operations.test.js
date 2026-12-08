@@ -135,7 +135,10 @@ async function bundleFixture(t, patch = './cordis.patch.yml', files) {
       return { changed: true, application: 'applied', bundle: name, warnings: [] }
     },
   }
-  const operations = createOperations({ get: (name) => (name === 'pluginManager' ? manager : undefined) }, store)
+  const operations = createOperations({ get: (name) => (name === 'pluginManager' ? manager : undefined) }, store, {
+    // The Installer's official GitHub check is independent of these repository fixtures.
+    fetchInstaller: async () => new Response(null, { status: 503 }),
+  })
 
   await operations.settings({
     archiveRoot: archive,
@@ -416,6 +419,7 @@ test('installs only the remote branch and reports updates', async (t) => {
   git(repo, 'commit', '-q', '-m', 'bump')
 
   const checked = await operations.checkAll()
+  assert.equal(checked.installer.status, 'check-error')
   assert.equal(checked.repos[0].status, 'update-available')
   assert.equal(checked.repos[0].flags.hasUpdate, true)
   assert.equal(checked.repos[0].lastCheck.hasUpdate, true)

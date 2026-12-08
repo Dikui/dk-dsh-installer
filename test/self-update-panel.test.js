@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import React from 'react'
+import { act, create } from 'react-test-renderer'
+
+const client = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+const commit = '1234567890abcdef1234567890abcdef12345678'
+
+// Exercise the real panel slot, with a fake Host HTTP API and page clock.
+async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en' } = {}) {
+  const requests = []
+  let installer = { version: '1.2.3', status: 'unchecked' }
+  let render
+  let now = 100_000
+  let tick
+  const ctx = {
+    effect: (run, label) => { if (label.endsWith('main panel')) run() },
+    slots: { inject: (_, run) => run(), register: (_, panel) => { render = panel } },
+    locale: { register() {}, bind: () => (key) => locale === 'zh' ? zh[key] : undefined },
+  }
+  const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+  const fetch = async (url, options) => {
+    const route = url.split('/').pop()
+    if (route === 'list') return Response.json({ ok: true, installer, repos, settings: { autoCheckMinutes } })
+    const { promise, resolve } = Promise.withResolvers()
+    requests.push({ route, body: JSON.parse(options.body), respond(body, status = 200) {
+      installer = body.installer ?? installer
+      resolve(Response.json(body, { status }))
+    } })
+    return promise
+  }
+  runInNewContext(client, {
+    window: { __ModuleLoader__: { load: ({ factory }) => factory(() => React).apply(ctx) } },
+    document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    Date: { now: () => now },
+    fetch, setTimeout, clearTimeout, setInterval: (cb) => { tick = cb }, clearInterval() {},
+  })
+  let view
+  await act(async () => { view = create(render()) })
+  t.after(() => act(() => view.unmount()))
+  const button = (label) => view.root.findAllByType('button').find((node) => node.children.includes(label))
+  const headerText = () => text(view.root.findByType('header'))
+  return { button, headerText, requests, elapse: (ms) => { now += ms; tick() } }
+}
+
+function text(node) {
+  return typeof node === 'string' ? node : node.children.map(text).join(' ')
+}
+
+// Small spec: the header offers only a checked newer version and triggers a separate explicit update.
+test('the empty Dev plugins page can check and explicitly update the Installer', async (t) => {
+  const { button, headerText, requests } = await renderPanel(t)
+  assert.match(headerText(), /Installer v1\.2\.3/)
+  assert.equal(button('Update Installer'), undefined)
+  assert.equal(button('Check for updates').props.disabled, false)
+  await act(async () => button('Check for updates').props.onClick())
+  await act(async () => requests[0].respond({ ok: true, installer: {
+    version: '1.2.3', status: 'update-available', candidate: { commit, version: '1.2.4' },
+  } }))
+  assert.match(headerText(), /1\.2\.4/)
+  assert.deepEqual(requests.map(({ route }) => route), ['check'])
+  await act(async () => button('Update Installer').props.onClick())
+  assert.equal(requests[1].route, 'update-installer')
+  assert.deepEqual(requests[1].body, { commit })
+  assert.equal(button('Check for updates').props.disabled, true)
+  await act(async () => requests[1].respond({ ok: true, installer: {
+    version: '1.2.3', status: 'current', lastUpdate: { status: 'restart-required', targetVersion: '1.2.4' },
+  } }))
+  assert.match(headerText(), /Installer v1\.2\.3/)
+  assert.match(headerText(), /Restart DeepSeek Harness.*1\.2\.4/)
+  assert.equal(button('Update Installer'), undefined)
+})
+
+// Small spec: a repo batch neither uses the self-update route nor delays automatic checks.
+test('Update all does not reset the Installer automatic check clock', async (t) => {
+  const { button, requests, elapse } = await renderPanel(t, {
+    autoCheckMinutes: 1,
+    repos: [{ id: 'demo', packageName: 'demo-plugin', installed: true, batchEligible: true }],
+  })
+  assert.deepEqual(requests.map(({ route }) => route), ['check'])
+  await act(async () => requests[0].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } }))
+  await act(async () => elapse(59_000))
+  await act(async () => button('Update all').props.onClick())
+  assert.equal(requests[1].route, 'update-all')
+  await act(async () => requests[1].respond({ ok: true, updated: [], current: 1, skipped: [], failed: [] }))
+  await act(async () => elapse(1_000))
+  assert.deepEqual(requests.map(({ route }) => route), ['check', 'update-all', 'check'])
+  await act(async () => requests[2].respond({ ok: true }))
+})
+
+// Small spec: empty-registry auto checks work, and self-check failures stay visible in Chinese.
+test('a Chinese Dev plugins panel checks Installer automatically with zero repositories', async (t) => {
+  const { button, headerText, requests } = await renderPanel(t, { locale: 'zh', autoCheckMinutes: 1 })
+  assert.deepEqual(requests.map(({ route }) => route), ['check'])
+  await act(async () => requests[0].respond({ ok: true, installer: {
+    version: '1.2.3', status: 'check-error', detail: 'GitHub returned HTTP 503',
+  } }))
+  assert.match(headerText(), /安装器 v1\.2\.3/)
+  assert.match(headerText(), /无法检查安装器更新.*GitHub returned HTTP 503/)
+  assert.equal(button('更新安装器'), undefined)
+})

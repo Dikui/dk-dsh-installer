@@ -20,6 +20,19 @@ window.__ModuleLoader__.load({
         checking: 'Checking…',
         updateAll: 'Update all',
         updatingAll: 'Updating…',
+        installerVersion: 'Installer',
+        updateInstaller: 'Update Installer',
+        installerInstalling: 'Updating Installer…',
+        installerAvailable: 'Installer update available:',
+        installerCurrent: 'No newer Installer version is available.',
+        installerCheckError: 'Could not check for Installer updates.',
+        installerUpdateError: 'Could not confirm the Installer update. Check again or review Plugins in DSH.',
+        installerRestart: 'Restart DeepSeek Harness to use Installer',
+        installerApplied: 'Installer updated to',
+        installerOverridden: 'Installer is installed but overridden by another profile patch:',
+        installerCheckRequired: 'Check for Installer updates again before installing.',
+        installerEnableFailed: 'The package was saved but could not be enabled. Review Plugins in DSH to use Installer',
+        installerBuildApproval: 'Build scripts were not approved. Review them in Plugins in DSH.',
         batchHint: 'Updates installed plugins with a matching install record. Does not install new plugins.',
         batchUntracked: 'Update or reinstall this plugin individually once to include it in Update all.',
         batchRunning: 'Checking and updating eligible plugins…',
@@ -156,6 +169,19 @@ window.__ModuleLoader__.load({
         checking: '检查中…',
         updateAll: '一键更新',
         updatingAll: '更新中…',
+        installerVersion: '安装器',
+        updateInstaller: '更新安装器',
+        installerInstalling: '正在更新安装器…',
+        installerAvailable: '安装器可更新至：',
+        installerCurrent: '没有可用的更高版本。',
+        installerCheckError: '无法检查安装器更新。',
+        installerUpdateError: '无法确认安装器更新结果。请重新检查或查看 DSH 的插件页面。',
+        installerRestart: '完全退出并重新打开 DeepSeek Harness 后使用安装器',
+        installerApplied: '安装器已更新至',
+        installerOverridden: '以下版本已安装，但被其他配置补丁覆盖：',
+        installerCheckRequired: '安装前请重新检查安装器更新。',
+        installerEnableFailed: '软件包已保存但无法启用。请在 DSH 的插件页面查看安装器',
+        installerBuildApproval: '构建脚本未获批准，请在 DSH 的插件页面查看。',
         batchHint: '只更新安装记录可核对的已安装插件，不安装新插件。',
         batchUntracked: '请先单独更新或重新安装一次，此插件才会纳入一键更新。',
         batchRunning: '正在检查并更新符合条件的插件…',
@@ -291,6 +317,7 @@ window.__ModuleLoader__.load({
       .dki-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
       .dki-header-actions, .dki-update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .dki-update-hint { flex-basis: 100%; }
+      .dki-installer-status { overflow-wrap: anywhere; white-space: pre-wrap; }
       .dki-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 40px; }
       .dki-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
       .dki-stat { border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); border-radius: var(--dsw-radius-lg); padding: 12px 14px; }
@@ -431,6 +458,8 @@ window.__ModuleLoader__.load({
       'npm-unavailable': 'reasonNpmUnavailable',
       'clone-failed': 'reasonCloneFailed',
       busy: 'reasonBusy',
+      'installer-check-required': 'installerCheckRequired',
+      'installer-build-approval': 'installerBuildApproval',
       timeout: 'reasonTimeout',
       'operation-error': 'reasonOperationError',
     }
@@ -589,6 +618,8 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState(null)
       const [checking, setChecking] = useState(false)
       const [updatingAll, setUpdatingAll] = useState(false)
+      const [updatingInstaller, setUpdatingInstaller] = useState(false)
+      const [installerError, setInstallerError] = useState(null)
       const [batchResult, setBatchResult] = useState(null)
       const [busyId, setBusyId] = useState(null)
       const [registeringKey, setRegisteringKey] = useState(null)
@@ -680,6 +711,7 @@ window.__ModuleLoader__.load({
         try {
           const result = await post('list')
           setData(result)
+          setPageError(null)
         } catch (error) {
           setPageError(error instanceof Error ? error.message : String(error))
         }
@@ -688,18 +720,38 @@ window.__ModuleLoader__.load({
       const checkingRef = useRef(false)
       const autoStarted = useRef(false)
       const lastAutoCheckAt = useRef(0)
-      const reposRef = useRef([])
       const busyRef = useRef(null)
       const updatingAllRef = useRef(false)
+      const updatingInstallerRef = useRef(false)
+
+      const updateInstaller = useCallback(async (commit) => {
+        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
+        updatingInstallerRef.current = true
+        setUpdatingInstaller(true)
+        setInstallerError(null)
+        try {
+          const { installer } = await post('update-installer', { commit })
+          setData((current) => ({ ...current, installer }))
+          if (installer?.lastUpdate?.status === 'applied') await reloadAfter()
+        } catch (error) {
+          // A Host reload can replace the handler before the old response reaches the panel.
+          // Do not retry or claim success; fetch the running version and latest Host state.
+          setInstallerError(error.message)
+          setData((current) => ({ ...current, installer: { version: current?.installer?.version } }))
+          await reloadAfter()
+        } finally {
+          updatingInstallerRef.current = false
+          setUpdatingInstaller(false)
+        }
+      }, [post, reloadAfter])
 
       const updateAll = useCallback(async () => {
-        if (updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
+        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
         updatingAllRef.current = true
         setUpdatingAll(true)
         setNotice(null)
         try {
           setBatchResult(await post('update-all'))
-          lastAutoCheckAt.current = Date.now()
         } catch (error) {
           setBatchResult({ error: error instanceof Error ? error.message : String(error) })
         } finally {
@@ -710,18 +762,20 @@ window.__ModuleLoader__.load({
       }, [post, reloadAfter])
 
       const runCheck = useCallback(async (silent) => {
-        if (checkingRef.current || updatingAllRef.current || busyRef.current !== null) return
+        if (updatingInstallerRef.current || checkingRef.current || updatingAllRef.current || busyRef.current !== null) return
         checkingRef.current = true
         lastAutoCheckAt.current = Date.now()
         setChecking(true)
+        setInstallerError(null)
         if (!silent) setNotice(null)
         try {
           await post('check')
-          await reloadAfter()
           if (!silent) notify(tr('toastChecked'))
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error), 'error')
         } finally {
+          // Keep independently completed Installer checks visible even if the repo check failed.
+          await reloadAfter()
           checkingRef.current = false
           setChecking(false)
         }
@@ -732,21 +786,22 @@ window.__ModuleLoader__.load({
       const autoCheckMinutes = Number(data?.settings?.autoCheckMinutes) || 0
 
       useEffect(() => {
-        if (autoStarted.current || autoCheckMinutes <= 0) return
-        if (!Array.isArray(data?.repos) || data.repos.length === 0) return
+        if (autoStarted.current || autoCheckMinutes <= 0
+          || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return
         autoStarted.current = true
         void runCheck(true)
-      }, [autoCheckMinutes, data, runCheck])
+      }, [autoCheckMinutes, runCheck])
 
       useEffect(() => {
         if (autoCheckMinutes <= 0 || typeof document === 'undefined') return undefined
         const intervalMs = Math.max(1, Math.round(autoCheckMinutes)) * 60_000
         const due = () => document.visibilityState === 'visible'
           && busyRef.current === null
-          && reposRef.current.length > 0
-          && Date.now() - lastAutoCheckAt.current >= intervalMs
+          && (!autoStarted.current || Date.now() - lastAutoCheckAt.current >= intervalMs)
         const tick = () => {
-          if (due()) void runCheck(true)
+          if (!due()) return
+          autoStarted.current = true
+          void runCheck(true)
         }
         const timer = setInterval(tick, intervalMs)
         document.addEventListener('visibilitychange', tick)
@@ -757,7 +812,7 @@ window.__ModuleLoader__.load({
       }, [autoCheckMinutes, runCheck])
 
       const register = useCallback(async (payload, key = 'form') => {
-        if (updatingAllRef.current || registeringKey !== null || scanning) return
+        if (updatingInstallerRef.current || updatingAllRef.current || registeringKey !== null || scanning) return
         const fromForm = key === 'form'
         setRegisteringKey(key)
         setNotice(null)
@@ -810,7 +865,7 @@ window.__ModuleLoader__.load({
       }, [notify, post])
 
       const saveSettings = useCallback(async () => {
-        if (updatingAllRef.current || settingsDraft === null) return
+        if (updatingInstallerRef.current || updatingAllRef.current || settingsDraft === null) return
         setSavingSettings(true)
         setNotice(null)
         try {
@@ -833,7 +888,7 @@ window.__ModuleLoader__.load({
       }, [notify, post, reloadAfter, scanRootsText, settingsDraft, tr])
 
       const install = useCallback(async (repo) => {
-        if (updatingAllRef.current) return
+        if (updatingInstallerRef.current || updatingAllRef.current) return
         setBusyId(repo.id)
         setNotice(null)
         try {
@@ -850,7 +905,7 @@ window.__ModuleLoader__.load({
       }, [notify, post, reloadAfter, tr])
 
       const uninstall = useCallback(async (repo) => {
-        if (updatingAllRef.current) return
+        if (updatingInstallerRef.current || updatingAllRef.current) return
         setBusyId(repo.id)
         setNotice(null)
         try {
@@ -865,7 +920,7 @@ window.__ModuleLoader__.load({
       }, [notify, post, reloadAfter, tr])
 
       const remove = useCallback(async (repo) => {
-        if (updatingAllRef.current) return
+        if (updatingInstallerRef.current || updatingAllRef.current) return
         setBusyId(repo.id)
         setNotice(null)
         try {
@@ -900,8 +955,22 @@ window.__ModuleLoader__.load({
       }, [remove, tr])
 
       const repos = Array.isArray(data?.repos) ? data.repos : []
-      reposRef.current = repos
       busyRef.current = busyId ?? registeringKey ?? (savingSettings ? 'settings' : null)
+      const installer = data?.installer
+      const candidate = installer?.candidate
+      const lastUpdate = installer?.lastUpdate
+      const installerStatus = [
+        lastUpdate?.status === 'restart-required' ? `${tr('installerRestart')} v${lastUpdate.targetVersion}.`
+          : lastUpdate?.status === 'applied' ? `${tr('installerApplied')} v${lastUpdate.targetVersion}.`
+            : lastUpdate?.status === 'overridden' ? `${tr('installerOverridden')} v${lastUpdate.targetVersion}.`
+              : lastUpdate?.status === 'enable-failed' ? `${tr('installerEnableFailed')} v${lastUpdate.targetVersion}. ${lastUpdate.detail}` : null,
+        updatingInstaller ? tr('installerInstalling')
+          : installerError !== null ? `${tr('installerUpdateError')} ${installerError}`
+            : installer?.status === 'check-error' ? `${tr('installerCheckError')} ${installer.detail ?? ''}`
+              : candidate ? `${tr('installerAvailable')} v${candidate.version}`
+                : installer?.status === 'current' && !lastUpdate ? tr('installerCurrent') : null,
+      ].filter(Boolean).join('\n')
+      const mutationsBlocked = updatingAll || updatingInstaller
       const hasBatchCandidates = repos.some((repo) => repo.batchEligible === true)
       const updates = repos.filter((repo) => repo.flags?.hasUpdate === true).length
       const errors = repos.filter((repo) => repo.status === 'error').length
@@ -912,27 +981,34 @@ window.__ModuleLoader__.load({
         h('header', { className: 'dki-header' },
           h('div', { className: 'dki-heading' },
             h('h1', null, tr('title')),
+            installer?.version ? h('span', { className: 'dki-version' }, `${tr('installerVersion')} v${installer.version}`) : null,
             profileName ? h('span', { className: 'dki-version', title: data.profile.dir }, `Profile: ${profileName}`) : null),
           h('div', { className: 'dki-header-actions' },
             h('button', {
               type: 'button',
               className: 'dki-btn dki-btn-ghost',
-              disabled: loading || updatingAll,
+              disabled: loading || mutationsBlocked,
               onClick: () => { void load() },
             }, tr('refresh')),
             h('div', { className: 'dki-update-actions' },
               h('button', {
                 type: 'button',
                 className: 'dki-btn',
-                disabled: loading || checking || updatingAll || busyRef.current !== null || repos.length === 0,
+                disabled: loading || checking || mutationsBlocked || busyRef.current !== null,
                 onClick: () => { void checkAll() },
               }, checking ? tr('checking') : tr('checkAll')),
               h('button', {
                 type: 'button',
                 className: 'dki-btn',
-                disabled: loading || checking || updatingAll || busyRef.current !== null || confirm !== null || !hasBatchCandidates,
+                disabled: loading || checking || mutationsBlocked || busyRef.current !== null || confirm !== null || !hasBatchCandidates,
                 onClick: () => { void updateAll() },
               }, updatingAll ? tr('updatingAll') : tr('updateAll'))),
+            candidate && !updatingInstaller ? h('button', {
+              type: 'button',
+              className: 'dki-btn',
+              disabled: loading || checking || mutationsBlocked || busyRef.current !== null || confirm !== null,
+              onClick: () => { void updateInstaller(candidate.commit) },
+            }, tr('updateInstaller')) : null,
             h('button', {
               type: 'button',
               className: 'dki-btn',
@@ -941,10 +1017,11 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dki-btn dki-btn-primary',
-              disabled: updatingAll,
+              disabled: mutationsBlocked,
               onClick: () => setFormOpen((open) => !open),
             }, tr('addRepo'))),
-          h('div', { className: 'dki-muted dki-update-hint' }, tr('batchHint'))),
+          h('div', { className: 'dki-muted dki-update-hint' }, tr('batchHint')),
+          installerStatus ? h('div', { className: 'dki-muted dki-update-hint dki-installer-status', role: 'status' }, installerStatus) : null),
 
         h('div', { className: 'dki-scroll' },
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
@@ -1021,7 +1098,7 @@ window.__ModuleLoader__.load({
                 h('button', {
                   type: 'button',
                   className: 'dki-btn dki-btn-primary',
-                  disabled: savingSettings || updatingAll,
+                  disabled: savingSettings || mutationsBlocked,
                   onClick: () => { void saveSettings() },
                 }, savingSettings ? tr('saving') : tr('save'))))
             : null,
@@ -1070,7 +1147,7 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'submit',
                     className: 'dki-btn dki-btn-primary',
-                    disabled: registeringKey !== null || scanning || updatingAll,
+                    disabled: registeringKey !== null || scanning || mutationsBlocked,
                   }, registeringKey === 'form' ? tr('registering') : tr('register')),
                   h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: () => setFormOpen(false) }, tr('cancel')))))
             : null,
@@ -1102,7 +1179,7 @@ window.__ModuleLoader__.load({
                     ? h('button', {
                       type: 'button',
                       className: 'dki-btn dki-btn-primary',
-                      disabled: registeringKey !== null || scanning || updatingAll,
+                      disabled: registeringKey !== null || scanning || mutationsBlocked,
                       onClick: () => { void register({ url: suggestion.url, buildCommand: '' }, suggestionKey(suggestion)) },
                     }, registeringKey === suggestionKey(suggestion) ? tr('registering') : tr(/^https:\/\//i.test(suggestion.url) ? 'scanAddHttps' : 'register'))
                     : null))))
@@ -1127,7 +1204,7 @@ window.__ModuleLoader__.load({
                     tr,
                     reasonText,
                     busy: busyId === repo.id,
-                    updatingAll,
+                    updatingAll: mutationsBlocked,
                     onInstall: () => { void install(repo) },
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
