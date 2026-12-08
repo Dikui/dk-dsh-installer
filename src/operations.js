@@ -8,6 +8,7 @@ import {
   isInside,
   normalizeSettings,
   repoFlags,
+  sourceOf,
   statusOf,
 } from './model.js'
 import {
@@ -18,12 +19,14 @@ import {
   cloneRepo,
   expandHome,
   fetchBranch,
+  fileDigest,
   git,
   packRepo,
   readJson,
   readTarballManifest,
   sameRemote,
   listTarballEntries,
+  workingTreeDirty,
 } from './git.js'
 import {
   compareVersions,
@@ -175,10 +178,15 @@ function dependencyPath(spec, profileDir) {
   return isAbsolute(raw) ? resolve(raw) : resolve(profileDir, raw)
 }
 
-/** An installed commit is known only when the current profile still uses its recorded archive. */
+/**
+ * An install counts only when the profile still uses the tarball the installer
+ * produced. Remote and local git installs are pinned by commit, tarball
+ * registrations by the digest of the archive that was installed.
+ */
 function trackedInstall(repo, spec, profileDir) {
   const last = repo.lastInstall
-  return Boolean(spec && last?.commit && last.tarball && dependencyPath(spec, profileDir) === resolve(last.tarball))
+  if (!spec || !last?.tarball || dependencyPath(spec, profileDir) !== resolve(last.tarball)) return false
+  return sourceOf(repo) === 'tgz' ? typeof last.digest === 'string' : typeof last.commit === 'string'
 }
 
 /**
@@ -246,6 +254,11 @@ async function requireGit(timeout, settings) {
   if (!result.ok) throw new OperationError('git-unavailable', result.stderr || result.message)
 }
 
+/** @param {any} repo @returns {string} A label for duplicate errors. */
+function entryLabel(repo) {
+  return repo.url ?? repo.path ?? repo.id
+}
+
 /**
  * Facts about the managed clone and the installed package behind one entry.
  * @param {any} repo - Registry entry.
@@ -254,27 +267,51 @@ async function requireGit(timeout, settings) {
  * @returns {Promise<any>} Enriched repository.
  */
 async function derive(repo, settings, profile) {
-  const dir = cachePath(repo.url ?? '', settings.checkoutRoot)
+  const source = sourceOf(repo)
   const installedSpec = dependencySpec(profile.manifest, repo.packageName)
   const installed = installedSpec !== undefined
   const tracked = trackedInstall(repo, installedSpec, profile.dir)
   const base = {
     ...repo,
-    dir,
+    source,
+    dir: source === 'git'
+      ? cachePath(repo.url ?? '', settings.checkoutRoot)
+      : source === 'local-git' ? repo.path : undefined,
     installed,
     installedSpec,
+    tracked,
     batchEligible: repo.packageName !== INSTALLER_PACKAGE && tracked,
     restartPending: tracked && repo.lastInstall.application === 'restart-required' && repo.lastInstall.hostRun === HOST_RUN,
     installedVersion: tracked ? repo.lastInstall.version : undefined,
   }
+  if (source === 'git') return deriveRemote(repo, settings, base)
+  if (source === 'local-git') return deriveLocalGit(repo, settings, base)
+  return deriveTarball(repo, settings, base)
+}
+
+/** @param {any} base @param {string} code @param {string} [detail] @returns {any} Error entry. */
+function errorEntry(base, code, detail) {
+  return {
+    ...base,
+    status: 'error',
+    error: code,
+    errorDetail: detail,
+    flags: repoFlags({ installed: base.installed, error: true }),
+  }
+}
+
+/**
+ * Derive status for a remote entry from the managed clone and the last fetched
+ * branch tip.
+ * @param {any} repo - Registry entry.
+ * @param {any} settings - Settings.
+ * @param {any} base - Shared facts.
+ * @returns {Promise<any>} Enriched entry.
+ */
+async function deriveRemote(repo, settings, base) {
+  const { installed, tracked, dir } = base
   if (repo.url === undefined) {
-    return {
-      ...base,
-      status: 'error',
-      error: 'no-remote-url',
-      errorDetail: 'the entry has no git URL; remove it and register the remote again',
-      flags: repoFlags({ installed, error: true }),
-    }
+    return errorEntry(base, 'no-remote-url', 'the entry has no git URL; remove it and register the remote again')
   }
 
   const branch = repo.branch ?? 'main'
@@ -332,6 +369,117 @@ async function derive(repo, settings, profile) {
     status: statusOf({ installed, updateAvailable, updateKnown, error: checkFailed }),
     error: checkReason,
     errorDetail: checkReason === undefined ? undefined : repo.lastCheck?.error,
+    flags: repoFlags({ installed, updateAvailable }),
+  }
+}
+
+/**
+ * Derive status for a local git working tree. The checkout is only read: HEAD
+ * and the worktree state are compared with the recorded install.
+ * @param {any} repo - Registry entry.
+ * @param {any} settings - Settings.
+ * @param {any} base - Shared facts.
+ * @returns {Promise<any>} Enriched entry.
+ */
+async function deriveLocalGit(repo, settings, base) {
+  const { installed, tracked } = base
+  if (typeof repo.path !== 'string' || repo.path.length === 0) {
+    return errorEntry(base, 'no-local-path', 'the entry has no local path; remove it and register the directory again')
+  }
+  const info = await checkoutInfo(repo.path, settings.gitTimeoutMs, undefined, settings)
+  if (!info.ok) return errorEntry(base, info.reason, info.detail)
+
+  let manifest
+  try {
+    manifest = (await readBundle(repo.path)).manifest
+  } catch (error) {
+    return errorEntry(
+      base,
+      error instanceof OperationError ? error.code : 'no-manifest',
+      error instanceof OperationError ? error.detail : String(error),
+    )
+  }
+  if (manifest.name !== repo.packageName) {
+    return errorEntry(base, 'manifest-mismatch', `${repo.path}/package.json declares ${manifest.name}, expected ${repo.packageName}`)
+  }
+
+  const dirtyResult = await workingTreeDirty(repo.path, settings.gitTimeoutMs)
+  const dirty = dirtyResult.ok ? dirtyResult.dirty : undefined
+  const updateKnown = tracked
+  const updateAvailable = updateKnown && repo.lastInstall.commit !== info.commit
+  return {
+    ...base,
+    commit: info.commit,
+    branch: info.branch,
+    dirty,
+    packageVersion: manifest.version,
+    updateAvailable,
+    status: statusOf({ installed, updateAvailable, updateKnown }),
+    flags: repoFlags({ installed, updateAvailable }),
+  }
+}
+
+/**
+ * Derive status for a registered .tgz. A moved or deleted archive is its own
+ * state so the page can say the archive is missing instead of a generic check
+ * failure.
+ * @param {any} repo - Registry entry.
+ * @param {any} settings - Settings.
+ * @param {any} base - Shared facts.
+ * @returns {Promise<any>} Enriched entry.
+ */
+async function deriveTarball(repo, settings, base) {
+  const { installed, tracked } = base
+  if (typeof repo.path !== 'string' || repo.path.length === 0) {
+    return errorEntry(base, 'no-local-path', 'the entry has no archive path; remove it and register the archive again')
+  }
+  let info
+  try {
+    info = await stat(repo.path)
+  } catch {
+    return {
+      ...base,
+      status: 'archive-missing',
+      archiveMissing: true,
+      errorDetail: `the archive is missing at ${repo.path}`,
+      flags: repoFlags({ installed, error: true }),
+    }
+  }
+  if (!info.isFile()) {
+    return {
+      ...base,
+      status: 'archive-missing',
+      archiveMissing: true,
+      errorDetail: `${repo.path} is not a file`,
+      flags: repoFlags({ installed, error: true }),
+    }
+  }
+
+  const manifestResult = await readTarballManifest(repo.path, settings.commandTimeoutMs)
+  if (!manifestResult.ok) return errorEntry(base, manifestResult.reason, manifestResult.detail)
+  const manifest = manifestResult.manifest
+  if (manifest?.name !== repo.packageName) {
+    return errorEntry(base, 'manifest-mismatch', `${repo.path} contains ${manifest?.name}, expected ${repo.packageName}`)
+  }
+
+  const digestResult = await fileDigest(repo.path)
+  if (!digestResult.ok) {
+    return {
+      ...base,
+      status: 'archive-missing',
+      archiveMissing: true,
+      errorDetail: digestResult.detail,
+      flags: repoFlags({ installed, error: true }),
+    }
+  }
+  const updateKnown = tracked
+  const updateAvailable = updateKnown && repo.lastInstall.digest !== digestResult.digest
+  return {
+    ...base,
+    digest: digestResult.digest,
+    packageVersion: typeof manifest.version === 'string' ? manifest.version : undefined,
+    updateAvailable,
+    status: statusOf({ installed, updateAvailable, updateKnown }),
     flags: repoFlags({ installed, updateAvailable }),
   }
 }
@@ -487,6 +635,19 @@ async function inspect(store, repo, ctx) {
 }
 
 /**
+ * Resolve a user-supplied local source path and require it to be absolute.
+ * @param {string} value - Path text.
+ * @returns {string} Expanded absolute path.
+ */
+function localPath(value) {
+  const expanded = expandHome(value)
+  if (!isAbsolute(expanded)) {
+    throw new OperationError('invalid-request', 'a local source must be an absolute path')
+  }
+  return resolve(expanded)
+}
+
+/**
  * Operations exposed to the page.
  * @param {{ logger?: { warn?: (message: string) => void } }} ctx - Host context.
  * @param {any} store - Registry store.
@@ -593,101 +754,31 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     return { repo, profile: { name: profile.name, dir: profile.dir }, ...extra }
   }
 
-  const operations = {
-    registryPath: store.path,
+  /**
+   * Register a remote URL, a local git working tree, or an existing .tgz.
+   * Remote entries keep the URL as their only source; local entries store an
+   * absolute, realpath-resolved filesystem path instead.
+   * @param {any} input - Registration request.
+   * @returns {Promise<any>} Registered entry.
+   */
+  async function register(input) {
+    const settings = store.settings()
+    const rawPath = typeof input.path === 'string' ? input.path.trim() : ''
+    const rawUrl = typeof input.url === 'string' ? input.url.trim() : ''
+    const requested = typeof input.source === 'string' ? input.source : undefined
+    let source
+    if (requested === 'local-git' || requested === 'tgz') source = requested
+    else if (requested === 'git') source = 'git'
+    else if (rawPath.length > 0) source = /\.tgz$/i.test(rawPath) ? 'tgz' : 'local-git'
+    else source = 'git'
+    const buildCommand = typeof input.buildCommand === 'string' ? input.buildCommand.trim() : ''
 
-    async list() {
-      const profile = await readProfile(ctx)
-      const repos = []
-      for (const repo of store.repos()) {
-        try {
-          repos.push(await derive(repo, store.settings(), profile))
-        } catch (error) {
-          repos.push({
-            ...repo,
-            status: 'error',
-            error: error instanceof OperationError ? error.code : 'operation-error',
-            errorDetail: error instanceof Error ? error.message : String(error),
-          })
-        }
-      }
-      return {
-        profile: { name: profile.name, dir: profile.dir },
-        registryPath: store.path,
-        settings: store.settings(),
-        repos,
-        installer,
-      }
-    },
-
-    async checkAll() {
-      const settings = store.settings()
-      const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
-      if (entries.length > 0) await requireGit(settings.gitTimeoutMs, settings)
-      // Entries sharing a clone directory must not fetch into it at the same
-      // time, so group by directory and keep each group sequential.
-      const groups = new Map()
-      for (const [index, current] of entries.entries()) {
-        const key = current.url === undefined ? `missing:${index}` : cachePath(current.url, settings.checkoutRoot)
-        groups.set(key, [...(groups.get(key) ?? []), index])
-      }
-      const fetched = new Array(entries.length)
-      await mapLimit([...groups.values()], CHECK_CONCURRENCY, async (indices) => {
-        for (const index of indices) {
-          const current = entries[index]
-          try {
-            if (current.url === undefined) {
-              fetched[index] = { ok: false, error: 'the entry has no git URL' }
-              continue
-            }
-            const result = await fetchBranch(
-              cachePath(current.url, settings.checkoutRoot),
-              current.branch ?? 'main',
-              settings.gitTimeoutMs * 3,
-              settings,
-            )
-            fetched[index] = result.ok ? { ok: true } : { ok: false, error: result.stderr || result.message || 'fetch-failed' }
-          } catch (error) {
-            fetched[index] = { ok: false, error: error instanceof Error ? error.message : String(error) }
-          }
-        }
-      })
-      const repos = []
-      for (const [index, current] of entries.entries()) {
-        let repo = current
-        const fetchError = fetched[index].ok ? undefined : fetched[index].error
-        const lastCheck = {
-          at: new Date().toISOString(),
-          ...(fetchError === undefined ? {} : {
-            error: fetchError,
-            ...(isCertificateFailure(fetchError) ? { errorReason: CERTIFICATE_REASON } : {}),
-          }),
-        }
-        try {
-          repo = await inspect(store, { ...current, lastCheck }, ctx)
-        } catch (error) {
-          repo = {
-            ...current,
-            status: 'error',
-            error: error instanceof OperationError ? error.code : 'operation-error',
-            errorDetail: error instanceof Error ? error.message : String(error),
-          }
-        }
-        if (fetchError !== undefined) repo.fetchError = fetchError
-        lastCheck.hasUpdate = repo.updateAvailable === true
-        await store.update(current.id, { lastCheck })
-        repos.push({ ...repo, lastCheck })
-      }
-      return { repos, settings: store.settings() }
-    },
-
-    async register(input) {
-      const settings = store.settings()
+    if (source === 'git') {
       await requireGit(settings.gitTimeoutMs, settings)
-      const urlValue = typeof input.url === 'string' ? input.url.trim() : ''
-      if (urlValue.length === 0) {
-        throw new OperationError('invalid-request', 'a git URL is required; local checkouts are no longer registered')
+      if (rawUrl.length === 0) {
+        throw new OperationError('invalid-request', 'a git URL or an absolute local path is required')
       }
+      const urlValue = rawUrl
       const branch = typeof input.branch === 'string' && input.branch.trim().length > 0 ? input.branch.trim() : 'main'
       if (!/^[A-Za-z0-9._/-]+$/.test(branch)) {
         throw new OperationError('invalid-request', 'the branch name contains unsupported characters')
@@ -721,21 +812,192 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       const bundle = await readBundle(dir)
       const duplicate = store.repos().find((repo) => repo.packageName === bundle.manifest.name)
       if (duplicate !== undefined) {
-        throw new OperationError('duplicate', `${bundle.manifest.name} is already registered (${duplicate.url ?? duplicate.id})`)
+        throw new OperationError('duplicate', `${bundle.manifest.name} is already registered (${entryLabel(duplicate)})`)
       }
 
       const repo = {
         id: randomUUID(),
         packageName: bundle.manifest.name,
         name: bundle.manifest.name,
+        source: 'git',
         url: urlValue,
         branch,
-        buildCommand: typeof input.buildCommand === 'string' ? input.buildCommand.trim() : '',
+        buildCommand,
         addedAt: new Date().toISOString(),
       }
       await store.add(repo)
       return settle(await inspect(store, repo, ctx), { cloned })
+    }
+
+    const localInput = rawPath.length > 0 ? rawPath : rawUrl
+    if (localInput.length === 0) {
+      throw new OperationError('invalid-request', 'a git URL or an absolute local path is required')
+    }
+    const expanded = localPath(localInput)
+    let resolved
+    try {
+      resolved = await realpath(expanded)
+    } catch (error) {
+      throw new OperationError(
+        error?.code === 'ENOENT' ? 'missing-path' : 'operation-error',
+        `${expanded}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+
+    if (source === 'tgz') {
+      if (!/\.tgz$/i.test(resolved)) {
+        throw new OperationError('invalid-request', 'a local archive must be a .tgz file')
+      }
+      let fileInfo
+      try {
+        fileInfo = await stat(resolved)
+      } catch {
+        throw new OperationError('missing-path', resolved)
+      }
+      if (!fileInfo.isFile()) throw new OperationError('invalid-request', 'a local archive must be a .tgz file')
+      const manifestResult = await readTarballManifest(resolved, settings.commandTimeoutMs)
+      if (!manifestResult.ok) throw new OperationError(manifestResult.reason, manifestResult.detail)
+      const manifest = manifestResult.manifest
+      const packageName = typeof manifest?.name === 'string' ? manifest.name.trim() : ''
+      const version = typeof manifest?.version === 'string' ? manifest.version.trim() : ''
+      if (packageName.length === 0 || version.length === 0) {
+        throw new OperationError('no-manifest', 'the archive has no package name or version')
+      }
+      bundlePatchFiles(manifest)
+      const duplicate = store.repos().find((repo) => repo.packageName === packageName)
+      if (duplicate !== undefined) {
+        throw new OperationError('duplicate', `${packageName} is already registered (${entryLabel(duplicate)})`)
+      }
+      const repo = {
+        id: randomUUID(),
+        packageName,
+        name: manifest.name,
+        source: 'tgz',
+        path: resolved,
+        buildCommand: '',
+        addedAt: new Date().toISOString(),
+      }
+      await store.add(repo)
+      return settle(await inspect(store, repo, ctx), { cloned: false })
+    }
+
+    await requireGit(settings.gitTimeoutMs, settings)
+    const info = await checkoutInfo(resolved, settings.gitTimeoutMs, undefined, settings)
+    if (!info.ok) throw new OperationError(info.reason, info.detail)
+    const bundle = await readBundle(resolved)
+    const duplicate = store.repos().find((repo) => repo.packageName === bundle.manifest.name)
+    if (duplicate !== undefined) {
+      throw new OperationError('duplicate', `${bundle.manifest.name} is already registered (${entryLabel(duplicate)})`)
+    }
+    const repo = {
+      id: randomUUID(),
+      packageName: bundle.manifest.name,
+      name: bundle.manifest.name,
+      source: 'local-git',
+      path: resolved,
+      buildCommand,
+      addedAt: new Date().toISOString(),
+    }
+    await store.add(repo)
+    return settle(await inspect(store, repo, ctx), { cloned: false })
+  }
+
+  const operations = {
+    registryPath: store.path,
+
+    async list() {
+      const profile = await readProfile(ctx)
+      const repos = []
+      for (const repo of store.repos()) {
+        try {
+          repos.push(await derive(repo, store.settings(), profile))
+        } catch (error) {
+          repos.push({
+            ...repo,
+            status: 'error',
+            error: error instanceof OperationError ? error.code : 'operation-error',
+            errorDetail: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      return {
+        profile: { name: profile.name, dir: profile.dir },
+        registryPath: store.path,
+        settings: store.settings(),
+        repos,
+        installer,
+      }
     },
+
+    async checkAll() {
+      const settings = store.settings()
+      const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
+      if (entries.some((entry) => sourceOf(entry) !== 'tgz')) await requireGit(settings.gitTimeoutMs, settings)
+      // Only remote entries fetch. Entries that share a clone directory must not
+      // fetch into it at the same time, so group by directory and keep each
+      // group sequential; local git entries and tarballs are inspected directly.
+      const groups = new Map()
+      for (const [index, current] of entries.entries()) {
+        if (sourceOf(current) !== 'git') continue
+        const key = current.url === undefined ? `missing:${index}` : cachePath(current.url, settings.checkoutRoot)
+        groups.set(key, [...(groups.get(key) ?? []), index])
+      }
+      const fetched = new Array(entries.length)
+      await mapLimit([...groups.values()], CHECK_CONCURRENCY, async (indices) => {
+        for (const index of indices) {
+          const current = entries[index]
+          try {
+            if (current.url === undefined) {
+              fetched[index] = { ok: false, error: 'the entry has no git URL' }
+              continue
+            }
+            const result = await fetchBranch(
+              cachePath(current.url, settings.checkoutRoot),
+              current.branch ?? 'main',
+              settings.gitTimeoutMs * 3,
+              settings,
+            )
+            fetched[index] = result.ok ? { ok: true } : { ok: false, error: result.stderr || result.message || 'fetch-failed' }
+          } catch (error) {
+            fetched[index] = { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
+        }
+      })
+      const repos = []
+      for (const [index, current] of entries.entries()) {
+        const source = sourceOf(current)
+        let repo = current
+        const fetchedResult = fetched[index]
+        const fetchError = fetchedResult !== undefined && !fetchedResult.ok ? fetchedResult.error : undefined
+        const lastCheck = {
+          at: new Date().toISOString(),
+          ...(fetchError === undefined ? {} : {
+            error: fetchError,
+            ...(isCertificateFailure(fetchError) ? { errorReason: CERTIFICATE_REASON } : {}),
+          }),
+        }
+        try {
+          // Local sources never fetch: inspecting them compares HEAD or the
+          // archive digest against the recorded install.
+          repo = await inspect(store, { ...current, lastCheck }, ctx)
+        } catch (error) {
+          repo = {
+            ...current,
+            status: 'error',
+            error: error instanceof OperationError ? error.code : 'operation-error',
+            errorDetail: error instanceof Error ? error.message : String(error),
+          }
+        }
+        if (fetchError !== undefined) repo.fetchError = fetchError
+        lastCheck.hasUpdate = repo.updateAvailable === true
+        if (source === 'local-git' && typeof repo.dirty === 'boolean') lastCheck.dirty = repo.dirty
+        await store.update(current.id, { lastCheck })
+        repos.push({ ...repo, lastCheck })
+      }
+      return { repos, settings: store.settings() }
+    },
+
+    register,
 
     async remove(id) {
       if (typeof id !== 'string' || id.length === 0) throw new OperationError('invalid-request', 'id is required')
@@ -825,58 +1087,127 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         const repo = store.find(id)
         if (repo === undefined) throw new OperationError('not-found', id)
         if (repo.packageName === INSTALLER_PACKAGE) throw new OperationError('operation-error', 'the installer cannot install itself')
+        const source = sourceOf(repo)
         const eligible = async () => {
           const profile = await readProfile(ctx)
           return trackedInstall(repo, dependencySpec(profile.manifest, repo.packageName), profile.dir)
         }
         if (batch && !(await eligible())) return { status: 'skipped' }
         const settings = store.settings()
-        if (!batch) await requireGit(settings.gitTimeoutMs, settings)
-        if (repo.url === undefined) throw new OperationError('no-remote-url', 'the entry has no git URL')
-        const branch = repo.branch ?? 'main'
-        const dir = cachePath(repo.url, settings.checkoutRoot)
+        if (!batch && source !== 'tgz') await requireGit(settings.gitTimeoutMs, settings)
+        if (source === 'git' && repo.url === undefined) throw new OperationError('no-remote-url', 'the entry has no git URL')
+        if (source !== 'git' && (typeof repo.path !== 'string' || repo.path.length === 0)) {
+          throw new OperationError('no-local-path', 'the entry has no local path')
+        }
 
-        let info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
-        if (!info.ok && info.reason === 'missing-path') {
-          const cloned = await cloneRepo(repo.url, dir, settings.commandTimeoutMs, settings)
-          if (!cloned.ok) {
-            await rm(dir, { recursive: true, force: true })
-            throw commandFailure(cloned, cloned.timedOut ? 'timeout' : 'clone-failed')
+        let prepared
+        if (source === 'git') {
+          const branch = repo.branch ?? 'main'
+          const dir = cachePath(repo.url, settings.checkoutRoot)
+
+          let info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
+          if (!info.ok && info.reason === 'missing-path') {
+            const cloned = await cloneRepo(repo.url, dir, settings.commandTimeoutMs, settings)
+            if (!cloned.ok) {
+              await rm(dir, { recursive: true, force: true })
+              throw commandFailure(cloned, cloned.timedOut ? 'timeout' : 'clone-failed')
+            }
+            info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
           }
-          info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
-        }
-        if (!info.ok) throw new OperationError(info.reason, info.detail)
-        if (!sameRemote(info.remote, repo.url)) {
-          throw new OperationError('clone-mismatch', `the clone tracks ${info.remote || 'no remote'}, expected ${repo.url}`)
+          if (!info.ok) throw new OperationError(info.reason, info.detail)
+          if (!sameRemote(info.remote, repo.url)) {
+            throw new OperationError('clone-mismatch', `the clone tracks ${info.remote || 'no remote'}, expected ${repo.url}`)
+          }
+
+          const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings)
+          if (!fetched.ok) {
+            const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
+            const error = (fetched.stderr || fetched.message || code).slice(-6000)
+            await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
+            throw commandFailure(fetched, code)
+          }
+          const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
+            cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
+          })
+          if (!tip.ok) throw commandFailure(tip, tip.timedOut ? 'timeout' : 'branch-missing')
+          const commit = tip.stdout.trim()
+          if (batch) {
+            const hasUpdate = repo.lastInstall.commit !== commit
+            await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
+            if (!hasUpdate) return { status: 'current' }
+          }
+          const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], {
+            cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
+          })
+          if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
+
+          const archiveRoot = resolve(expandHome(settings.archiveRoot))
+          const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
+          const packed = await packRepo({ dir, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
+          if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
+          prepared = { packed, commit, sourceDir: dir }
+        } else if (source === 'local-git') {
+          // No fetch and no checkout: a local source installs the current HEAD
+          // and working tree of the registered directory as-is.
+          const info = await checkoutInfo(repo.path, settings.gitTimeoutMs, undefined, settings)
+          if (!info.ok) throw new OperationError(info.reason, info.detail)
+          const bundle = await readBundle(repo.path)
+          if (bundle.manifest.name !== repo.packageName) {
+            throw new OperationError('manifest-mismatch', `${repo.path}/package.json declares ${bundle.manifest.name}, expected ${repo.packageName}`)
+          }
+          const commit = info.commit
+          const dirtyResult = await workingTreeDirty(repo.path, settings.gitTimeoutMs)
+          const dirty = dirtyResult.ok ? dirtyResult.dirty : undefined
+          if (batch) {
+            const hasUpdate = repo.lastInstall.commit !== commit
+            await store.update(id, {
+              lastCheck: {
+                at: new Date().toISOString(),
+                hasUpdate,
+                ...(dirty === undefined ? {} : { dirty }),
+              },
+            })
+            if (!hasUpdate) return { status: 'current' }
+          }
+          const archiveRoot = resolve(expandHome(settings.archiveRoot))
+          const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
+          const packed = await packRepo({ dir: repo.path, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
+          if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
+          prepared = { packed, commit, dirty, sourceDir: repo.path }
+        } else {
+          // A registered .tgz is installed directly: no fetch, checkout, build,
+          // or pack step, and the archive itself is the installed source.
+          const resolved = await realpath(repo.path).catch(() => {
+            throw new OperationError('missing-path', `${repo.path} does not exist`)
+          })
+          let fileInfo
+          try {
+            fileInfo = await stat(resolved)
+          } catch {
+            throw new OperationError('missing-path', resolved)
+          }
+          if (!fileInfo.isFile()) throw new OperationError('invalid-request', `${resolved} is not a file`)
+          const manifestResult = await readTarballManifest(resolved, settings.commandTimeoutMs)
+          if (!manifestResult.ok) throw new OperationError(manifestResult.reason, manifestResult.detail)
+          const manifest = manifestResult.manifest
+          if (manifest?.name !== repo.packageName) {
+            throw new OperationError('manifest-mismatch', `${resolved} contains ${manifest?.name}, expected ${repo.packageName}`)
+          }
+          const digestResult = await fileDigest(resolved)
+          if (!digestResult.ok) throw new OperationError('missing-path', digestResult.detail)
+          if (batch) {
+            const hasUpdate = repo.lastInstall.digest !== digestResult.digest
+            await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
+            if (!hasUpdate) return { status: 'current' }
+          }
+          prepared = {
+            packed: { ok: true, archiveDir: undefined, tarball: resolved, manifest, output: '' },
+            digest: digestResult.digest,
+            sourceDir: undefined,
+          }
         }
 
-        const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings)
-        if (!fetched.ok) {
-          const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
-          const error = (fetched.stderr || fetched.message || code).slice(-6000)
-          await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
-          throw commandFailure(fetched, code)
-        }
-        const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
-          cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
-        })
-        if (!tip.ok) throw commandFailure(tip, tip.timedOut ? 'timeout' : 'branch-missing')
-        const commit = tip.stdout.trim()
-        if (batch) {
-          const hasUpdate = repo.lastInstall.commit !== commit
-          await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
-          if (!hasUpdate) return { status: 'current' }
-        }
-        const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], {
-          cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
-        })
-        if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
-
-        const archiveRoot = resolve(expandHome(settings.archiveRoot))
-        const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
-        const packed = await packRepo({ dir, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
-        if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
-
+        const { packed, sourceDir } = prepared
         if (packed.manifest.name !== repo.packageName) {
           throw new OperationError('manifest-mismatch', `packed ${packed.manifest.name}, expected ${repo.packageName}`)
         }
@@ -935,7 +1266,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           if (error instanceof OperationError) throw error
           throw new OperationError('install-failed', `installed package is missing at ${moduleDir}`)
         }
-        if (isInside(dir, moduleReal)) {
+        if (sourceDir !== undefined && isInside(sourceDir, moduleReal)) {
           throw new OperationError('install-failed', `the installed package resolves into the source checkout: ${moduleReal}`)
         }
         const installed = await readJson(join(moduleDir, 'package.json'))
@@ -943,24 +1274,28 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           throw new OperationError('install-failed', 'the installed package version does not match the tarball')
         }
 
-        try {
-          const lock = await readFile(join(profile.dir, 'pnpm-lock.yaml'), 'utf8')
-          if (lock.includes(dir) && lock.includes('link:')) {
-            throw new OperationError('install-failed', 'the lockfile still links the source checkout')
+        if (sourceDir !== undefined) {
+          try {
+            const lock = await readFile(join(profile.dir, 'pnpm-lock.yaml'), 'utf8')
+            if (lock.includes(sourceDir) && lock.includes('link:')) {
+              throw new OperationError('install-failed', 'the lockfile still links the source checkout')
+            }
+          } catch (error) {
+            if (error instanceof OperationError) throw error
+            // A missing lockfile is not a failure; pnpm may not have written one yet.
           }
-        } catch (error) {
-          if (error instanceof OperationError) throw error
-          // A missing lockfile is not a failure; pnpm may not have written one yet.
         }
 
         const lastInstall = {
           at: new Date().toISOString(),
           version: packed.manifest.version,
-          commit,
           archive: packed.archiveDir,
           tarball: packed.tarball,
           application: result.application,
           restartReason: result.restartReason,
+          ...(prepared.commit === undefined ? {} : { commit: prepared.commit }),
+          ...(prepared.digest === undefined ? {} : { digest: prepared.digest }),
+          ...(prepared.dirty === undefined ? {} : { dirty: prepared.dirty }),
           ...(result.application === 'restart-required' ? { hostRun: HOST_RUN } : {}),
         }
         await store.update(id, {
@@ -1029,6 +1364,8 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         })
         const origin = checkout === undefined ? undefined : (await checkoutInfo(checkout, settings.gitTimeoutMs)).remote
         const url = scanRegistrationUrl(origin || manifest?.repository?.url || manifest?.repository)
+        // `checkout` and `tarball` are local sources the page can register
+        // directly; `found` still means a remote URL was found.
         suggestions.push({
           packageName,
           version: typeof manifest.version === 'string' ? manifest.version : undefined,
@@ -1057,7 +1394,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     }),
     checkInstaller,
     updateInstaller,
-    register: mutation(operations.register),
+    register: mutation(register),
     remove: mutation(operations.remove),
     settings: mutation(operations.settings),
     install: mutation((id) => operations.install(id)),
@@ -1072,7 +1409,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         if (trackedInstall(repo, spec, profile.dir)) candidates.push(repo)
         else result.skipped.push(repo.packageName)
       }
-      if (candidates.length > 0) await requireGit(store.settings().gitTimeoutMs, store.settings())
+      if (candidates.some((repo) => sourceOf(repo) !== 'tgz')) await requireGit(store.settings().gitTimeoutMs, store.settings())
       for (const repo of candidates) {
         const { id, packageName } = repo
         try {

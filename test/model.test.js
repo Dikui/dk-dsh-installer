@@ -69,6 +69,46 @@ test('normalizeRepo keeps legacy entries but no longer stores a checkout path', 
   assert.equal(normalizeRepo({ id: 'x' }), null)
 })
 
+test('normalizeRepo distinguishes legacy, local git, and tarball entries', () => {
+  // Legacy entries carry only a URL: they stay remote and are not migrated.
+  const legacy = normalizeRepo({ id: 'a', packageName: 'pkg-a', url: 'https://example.com/a.git' })
+  assert.equal(legacy.source, 'git')
+  assert.equal(legacy.url, 'https://example.com/a.git')
+  assert.equal(legacy.branch, 'main')
+  assert.equal('path' in legacy, false)
+
+  const local = normalizeRepo({ id: 'b', packageName: 'pkg-b', source: 'local-git', path: '/tmp/pkg-b' })
+  assert.equal(local.source, 'local-git')
+  assert.equal(local.path, '/tmp/pkg-b')
+  assert.equal('url' in local, false)
+  assert.equal('branch' in local, false)
+
+  const tarball = normalizeRepo({ id: 'c', packageName: 'pkg-c', source: 'tgz', path: '/tmp/pkg-c.tgz' })
+  assert.equal(tarball.source, 'tgz')
+  assert.equal(tarball.path, '/tmp/pkg-c.tgz')
+
+  // An unknown source falls back to the remote pipeline and drops a stray path.
+  const invalid = normalizeRepo({ id: 'd', packageName: 'pkg-d', source: 'workspace', path: '/tmp/pkg-d' })
+  assert.equal(invalid.source, 'git')
+  assert.equal('path' in invalid, false)
+  assert.equal(normalizeRepo({ id: 'e', packageName: 'pkg-e', source: 'local-git' }).path, undefined)
+})
+
+test('normalizeRepo keeps local check facts and install provenance', () => {
+  const repo = normalizeRepo({
+    id: 'x', packageName: 'pkg-x', source: 'tgz', path: '/tmp/x.tgz',
+    lastCheck: { at: '2026-01-02T03:04:05.000Z', dirty: true, hasUpdate: false },
+    lastInstall: { at: '2026-01-02T03:04:05.000Z', version: '1.0.0', digest: 'abc', dirty: true },
+  })
+  assert.equal(repo.lastCheck.dirty, true)
+  assert.equal(repo.lastInstall.digest, 'abc')
+  assert.equal(repo.lastInstall.dirty, true)
+
+  const local = normalizeRepo({ id: 'y', packageName: 'pkg-y', source: 'local-git', path: '/tmp/y' })
+  assert.equal(local.source, 'local-git')
+  assert.equal(local.lastCheck, undefined)
+})
+
 test('statusOf reports the remote model states', () => {
   assert.equal(statusOf({}), 'not-installed')
   assert.equal(statusOf({ installed: true }), 'current')

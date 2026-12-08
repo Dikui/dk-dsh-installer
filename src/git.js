@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { createReadStream } from 'node:fs'
 import { access, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { homedir } from 'node:os'
@@ -212,7 +214,7 @@ async function sameDirectory(a, b) {
 }
 
 /**
- * Inspect a clone: repository root, HEAD, branch, origin URL, and the fetched
+ * Inspect a checkout: repository root, HEAD, branch, origin URL, and the fetched
  * tip of `origin/<branch>` when a branch is named.
  * @param {string} repoPath - Clone directory.
  * @param {number} timeout - Git timeout.
@@ -255,6 +257,44 @@ export async function checkoutInfo(repoPath, timeout = 20000, branch, transport)
     branch: ref.ok ? ref.stdout.trim() : '',
     remote: remote.ok ? remote.stdout.trim() : '',
     ...(remoteCommit === undefined ? {} : { remoteCommit }),
+  }
+}
+
+/**
+ * Read whether the checkout has uncommitted or untracked changes. Local sources
+ * install the current worktree, so this fact is reported instead of blocking.
+ * @param {string} repoPath - Repository root.
+ * @param {number} timeout - Git timeout.
+ * @returns {Promise<{ ok: true, dirty: boolean } | { ok: false, reason: string, detail?: string }>} Result.
+ */
+export async function workingTreeDirty(repoPath, timeout = 20000) {
+  const result = await git(['status', '--porcelain', '--untracked-files=normal'], { cwd: repoPath, timeout })
+  if (!result.ok) return { ok: false, reason: 'not-git', detail: result.stderr || result.message }
+  return { ok: true, dirty: result.stdout.split(/\r?\n/).some((line) => line.trim().length > 0) }
+}
+
+/**
+ * Content digest of a tarball. Two archives are the same source only when both
+ * bytes match, which is what a local .tgz registration compares on check.
+ * @param {string} path - Tarball path.
+ * @returns {Promise<{ ok: true, digest: string } | { ok: false, reason: string, detail?: string }>} Result.
+ */
+export async function fileDigest(path) {
+  try {
+    const hash = createHash('sha256')
+    await new Promise((resolveStream, rejectStream) => {
+      const stream = createReadStream(path)
+      stream.on('data', (chunk) => hash.update(chunk))
+      stream.once('error', rejectStream)
+      stream.once('end', resolveStream)
+    })
+    return { ok: true, digest: hash.digest('hex') }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error?.code === 'ENOENT' ? 'missing-path' : 'read-failed',
+      detail: error instanceof Error ? error.message : String(error),
+    }
   }
 }
 
@@ -381,9 +421,11 @@ export async function listTarballEntries(tarball, timeout) {
 }
 
 /**
- * Build (optional) and pack a managed clone into a new archive directory.
- * @param {{ dir: string, buildCommand?: string }} repo - Clone with its build command.
- * @param {{ commandTimeoutMs: number, defaultBuildCommand?: string } & Record<string, any>} settings - Settings.
+ * Build (optional) and pack a checkout into a new archive directory. The
+ * checkout may be a managed clone or a registered local git working tree; only
+ * `npm pack --pack-destination` writes, and it writes outside the checkout.
+ * @param {{ dir: string, buildCommand?: string }} repo - Checkout with its build command.
+ * @param {{ commandTimeoutMs: number, defaultBuildCommand?: string }} settings - Settings.
  * @param {{ archiveRoot: string, directoryName: string }} target - Destination.
  * @returns {Promise<Record<string, any>>} Pack result.
  */
