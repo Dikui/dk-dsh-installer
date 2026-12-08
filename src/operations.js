@@ -26,6 +26,8 @@ import {
 } from './git.js'
 
 const INSTALLER_PACKAGE = 'dk-dsh-installer'
+// Process start stays stable across Client refreshes and Host plugin reloads.
+const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
 const SKIP_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache', '.next', '.turbo', '.output'])
 
 export class OperationError extends Error {
@@ -167,13 +169,15 @@ async function derive(repo, settings, profile) {
   const dir = cachePath(repo.url ?? '', settings.checkoutRoot)
   const installedSpec = dependencySpec(profile.manifest, repo.packageName)
   const installed = installedSpec !== undefined
+  const tracked = trackedInstall(repo, installedSpec, profile.dir)
   const base = {
     ...repo,
     dir,
     installed,
     installedSpec,
-    batchEligible: repo.packageName !== INSTALLER_PACKAGE && trackedInstall(repo, installedSpec, profile.dir),
-    installedVersion: repo.lastInstall?.version,
+    batchEligible: repo.packageName !== INSTALLER_PACKAGE && tracked,
+    restartPending: tracked && repo.lastInstall.application === 'restart-required' && repo.lastInstall.hostRun === HOST_RUN,
+    installedVersion: tracked ? repo.lastInstall.version : undefined,
   }
   if (repo.url === undefined) {
     return {
@@ -225,18 +229,17 @@ async function derive(repo, settings, profile) {
     }
   }
 
-  const commit = info.remoteCommit ?? info.commit
-  const last = repo.lastInstall
-  const updateAvailable = installed === true
-    && (last === undefined || last.commit === undefined || last.commit !== commit)
+  const checkFailed = repo.lastCheck?.error !== undefined
+  const updateKnown = !checkFailed && tracked && info.remoteCommit !== undefined
+  const updateAvailable = updateKnown && repo.lastInstall.commit !== info.remoteCommit
   return {
     ...base,
     ...info,
     branch,
-    commit,
+    commit: info.remoteCommit ?? info.commit,
     packageVersion,
     updateAvailable,
-    status: statusOf({ installed, updateAvailable }),
+    status: statusOf({ installed, updateAvailable, updateKnown, error: checkFailed }),
     error: undefined,
     errorDetail: undefined,
     flags: repoFlags({ installed, updateAvailable }),
@@ -354,8 +357,12 @@ export function createOperations(ctx, store) {
         } catch (error) {
           fetchError = error instanceof Error ? error.message : String(error)
         }
+        const lastCheck = {
+          at: new Date().toISOString(),
+          ...(fetchError === undefined ? {} : { error: fetchError }),
+        }
         try {
-          repo = await inspect(store, current)
+          repo = await inspect(store, { ...current, lastCheck })
         } catch (error) {
           repo = {
             ...current,
@@ -364,15 +371,8 @@ export function createOperations(ctx, store) {
             errorDetail: error instanceof Error ? error.message : String(error),
           }
         }
-        if (fetchError !== undefined) {
-          repo.fetchError = fetchError
-          repo.status = repo.status === 'current' ? 'error' : repo.status
-        }
-        const lastCheck = {
-          at: new Date().toISOString(),
-          ...(fetchError === undefined ? {} : { error: fetchError }),
-          hasUpdate: repo.updateAvailable === true,
-        }
+        if (fetchError !== undefined) repo.fetchError = fetchError
+        lastCheck.hasUpdate = repo.updateAvailable === true
         await store.update(current.id, { lastCheck })
         repos.push({ ...repo, lastCheck })
       }
@@ -510,7 +510,12 @@ export function createOperations(ctx, store) {
         }
 
         const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3)
-        if (!fetched.ok) throw new OperationError(fetched.timedOut ? 'timeout' : 'fetch-failed', fetched.stderr || fetched.message)
+        if (!fetched.ok) {
+          const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
+          const error = (fetched.stderr || fetched.message || code).slice(-6000)
+          await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
+          throw new OperationError(code, error)
+        }
         const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
           cwd: dir, timeout: settings.gitTimeoutMs,
         })
@@ -613,10 +618,11 @@ export function createOperations(ctx, store) {
           tarball: packed.tarball,
           application: result.application,
           restartReason: result.restartReason,
+          ...(result.application === 'restart-required' ? { hostRun: HOST_RUN } : {}),
         }
         await store.update(id, {
           lastInstall,
-          ...(batch ? { lastCheck: { at: new Date().toISOString(), hasUpdate: false } } : {}),
+          lastCheck: { at: lastInstall.at, hasUpdate: false },
         })
         if (batch) return { status: 'updated', application: result.application }
 

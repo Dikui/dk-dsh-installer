@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 const STATUS_VALUES = new Set([
   'current',
   'update-available',
+  'update-unknown',
   'not-installed',
   'missing',
   'error',
@@ -84,6 +85,7 @@ function normalizeInstall(value) {
     tarball: text(value.tarball),
     application: text(value.application),
     restartReason: text(value.restartReason),
+    hostRun: text(value.hostRun),
   }
   return Object.fromEntries(Object.entries(result).filter(([, item]) => item !== undefined))
 }
@@ -137,13 +139,14 @@ export function normalizeRegistry(input) {
 
 /**
  * Derive the primary display status.
- * @param {{ error?: boolean, missing?: boolean, installed?: boolean, updateAvailable?: boolean }} input - Facts.
+ * @param {{ error?: boolean, missing?: boolean, installed?: boolean, updateAvailable?: boolean, updateKnown?: boolean }} input - Facts.
  * @returns {string} Status id.
  */
 export function statusOf(input) {
   if (input.error) return 'error'
   if (input.missing) return 'missing'
   if (!input.installed) return 'not-installed'
+  if (input.updateKnown === false) return 'update-unknown'
   if (input.updateAvailable) return 'update-available'
   return 'current'
 }

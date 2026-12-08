@@ -202,6 +202,8 @@ test('batch update continues after a remote fetch fails', async (t) => {
   assert.deepEqual(calls.slice(2).map((call) => call.options.expected.name), ['healthy-plugin'])
   const { repos } = await operations.list()
   assert.equal(repos[0].lastInstall.commit, previous.install.commit)
+  assert.equal(repos[0].status, 'error')
+  assert.equal(repos[0].flags.hasUpdate, false, 'the stale ref does not imply an available update')
   assert.equal(repos[1].lastInstall.commit, commit)
 })
 
@@ -218,6 +220,61 @@ test('batch update leaves a plugin alone when its saved spec changed', async (t)
   assert.deepEqual(skipped, ['demo-plugin'])
   assert.equal(calls.length, 1)
   assert.equal((await operations.list()).repos[0].batchEligible, false)
+})
+
+// Medium regression: a restart result is current only within the host run that got it.
+test('restart warning clears in a new host process without losing install history', async (t) => {
+  const { operations, repo, manager, profile, clones } = await bundleFixture(t)
+  const { repo: registered } = await operations.register({ url: repo })
+  const installBundle = manager.installBundle.bind(manager)
+  manager.installBundle = async (...args) => ({
+    ...await installBundle(...args), application: 'restart-required', restartReason: 'unmanaged-plugin',
+  })
+
+  const installed = await operations.install(registered.id)
+  assert.equal(installed.repo.restartPending, true)
+  assert.equal((await operations.list()).repos[0].restartPending, true)
+  const restarted = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { openStore } from ${JSON.stringify(new URL('../src/store.js', import.meta.url).href)}
+    import { createOperations } from ${JSON.stringify(new URL('../src/operations.js', import.meta.url).href)}
+    const result = await createOperations({}, await openStore()).list()
+    process.stdout.write(JSON.stringify(result.repos[0]))
+  `], { encoding: 'utf8', timeout: 20000 })
+  const current = JSON.parse(restarted)
+  assert.equal(current.restartPending, false)
+  assert.equal(current.lastInstall.application, 'restart-required')
+  assert.equal(current.lastInstall.restartReason, 'unmanaged-plugin')
+
+  git(join(clones, 'repo'), 'update-ref', '-d', 'refs/remotes/origin/main')
+  const [withoutRemoteRef] = (await operations.list()).repos
+  assert.equal(withoutRemoteRef.status, 'update-unknown')
+  assert.equal(withoutRemoteRef.restartPending, true, 'restart does not depend on the remote check')
+  assert.equal((await operations.checkAll()).repos[0].status, 'current')
+
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: { 'demo-plugin': '1.0.0' } }))
+  const [untracked] = (await operations.list()).repos
+  assert.equal(untracked.restartPending, false)
+  assert.equal(untracked.status, 'update-unknown')
+  assert.equal(untracked.flags.hasUpdate, false)
+})
+
+test('failed remote check survives reloading the repository list', async (t) => {
+  const { operations, repo } = await bundleFixture(t)
+  const { repo: registered } = await operations.register({ url: repo })
+  await operations.install(registered.id)
+  git(repo, 'branch', '-m', 'main', 'unavailable')
+
+  const [checked] = (await operations.checkAll()).repos
+  assert.equal(checked.status, 'error')
+  const [listed] = (await operations.list()).repos
+  assert.equal(listed.status, 'error')
+  assert.ok(listed.lastCheck.error)
+  assert.equal(listed.flags.canInstall, true, 'the user can retry manually')
+
+  git(repo, 'branch', '-m', 'unavailable', 'main')
+  const [recovered] = (await operations.checkAll()).repos
+  assert.equal(recovered.status, 'current')
+  assert.equal(recovered.lastCheck.error, undefined)
 })
 
 // Medium spec: another request cannot mutate the profile or cache while a batch owns it.

@@ -21,6 +21,7 @@ async function renderPanel(t, repos = [], settings = {}) {
     switch (url.split('/').pop()) {
       case 'list': return Response.json({ ok: true, repos, settings })
       case 'scan': return Response.json({ ok: true, suggestions })
+      case 'install':
       case 'update-all':
       case 'register': {
         const { promise, resolve } = Promise.withResolvers()
@@ -67,7 +68,7 @@ function visibleText(node) {
 test('repository details stay available without crowding the update action', async (t) => {
   const repo = {
     id: 'alpha', packageName: 'alpha-plugin', installed: true, packageVersion: '1.2.0',
-    status: 'update-available', flags: { hasUpdate: true, canInstall: true },
+    installedVersion: '1.2.0', status: 'update-available', flags: { hasUpdate: true, canInstall: true },
     dir: '/cache/alpha', buildCommand: 'npm run build',
   }
   const { view } = await renderPanel(t, [repo])
@@ -81,15 +82,42 @@ test('repository details stay available without crowding the update action', asy
   }
 })
 
-test('repository warnings remain visible with details closed', async (t) => {
-  const { view } = await renderPanel(t, [{
-    id: 'beta', packageName: 'beta-plugin', installed: true, status: 'error',
-    lastCheck: { error: 'Network unavailable' },
-    lastInstall: { version: '1.0.0', application: 'restart-required' },
+test('repository shows a pending restart without suggesting a reinstall', async (t) => {
+  const { view, button } = await renderPanel(t, [{
+    id: 'beta', packageName: 'beta-plugin', installed: true, status: 'current', restartPending: true,
+    flags: { canInstall: true },
+    lastInstall: { version: '1.0.0', application: 'restart-required', restartReason: 'unmanaged-plugin' },
   }])
-  const summary = visibleText(view.root.findByType('article'))
+  const card = view.root.findByType('article')
+  const summary = visibleText(card)
+  assert.match(summary, /No remote update/)
+  assert.match(summary, /Quit and reopen DeepSeek Harness/)
+  assert.doesNotMatch(summary, /unmanaged-plugin/)
+  assert.doesNotMatch(button('Reinstall').props.className, /dki-btn-primary/)
+})
+
+test('repository shows check errors but keeps restart history under details', async (t) => {
+  const { view } = await renderPanel(t, [{
+    id: 'beta', packageName: 'beta-plugin', installed: true, status: 'error', restartPending: false,
+    lastCheck: { error: 'Network unavailable' },
+    lastInstall: { version: '1.0.0', application: 'restart-required', restartReason: 'unmanaged-plugin' },
+  }])
+  const card = view.root.findByType('article')
+  const summary = visibleText(card)
   assert.match(summary, /Network unavailable/)
-  assert.match(summary, /Last install requested a restart/)
+  assert.doesNotMatch(summary, /restart|unmanaged-plugin/)
+  const details = card.findByType('details').findByType('dl')
+  assert.match(visibleText(details), /Last install.*Restart was required.*unmanaged-plugin/)
+})
+
+test('manual install requiring restart explains the next step', async (t) => {
+  const { view, requests, button } = await renderPanel(t, [{
+    id: 'alpha', packageName: 'alpha-plugin', status: 'not-installed', flags: { canInstall: true },
+  }])
+  await act(async () => button('Install').props.onClick())
+  assert.equal(requests[0].route, 'install')
+  await act(async () => requests[0].respond({ ok: true, result: { application: 'restart-required' } }))
+  assert.match(visibleText(view.root.findByProps({ role: 'status' })), /Quit and reopen DeepSeek Harness.*No reinstall needed/)
 })
 
 // Small spec: one click refreshes remote commits and reports the full batch outcome.
@@ -113,6 +141,7 @@ test('one-click update runs even with no cached updates and reports partial resu
   const summary = visibleText(view.root.findByProps({ role: 'status' }))
   assert.match(summary, /Updated: 1/)
   assert.match(summary, /Restart required: 1/)
+  assert.match(summary, /Quit and reopen DeepSeek Harness.*No reinstall needed/)
   assert.match(summary, /beta-plugin.*Fetching the remote branch failed/)
   assert.equal(button('Update all').props.disabled, false)
 })

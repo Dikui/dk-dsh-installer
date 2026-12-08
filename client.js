@@ -24,9 +24,9 @@ window.__ModuleLoader__.load({
         batchUntracked: 'Update or reinstall this plugin individually once to include it in Update all.',
         batchRunning: 'Checking and updating eligible plugins…',
         batchNoEligible: 'No installed plugins qualify for batch update.',
-        batchAllCurrent: 'Eligible plugins are up to date.',
+        batchAllCurrent: 'No remote updates found for eligible plugins.',
         batchUpdated: 'Updated',
-        batchCurrent: 'Up to date',
+        batchCurrent: 'No remote update',
         batchFailed: 'Failed',
         batchSkipped: 'Skipped',
         addRepo: 'Register a repository',
@@ -67,7 +67,8 @@ window.__ModuleLoader__.load({
         statMissing: 'Not installed',
         emptyTitle: 'No repositories registered',
         emptyBody: 'Enter a Git URL or scan installed plugins.',
-        statusCurrent: 'Up to date',
+        statusCurrent: 'No remote update found',
+        statusUpdateUnknown: 'Update status unknown',
         statusRemoteAhead: 'Remote update',
         statusNotInstalled: 'Not installed',
         statusMissing: 'Clone cache missing',
@@ -140,7 +141,9 @@ window.__ModuleLoader__.load({
         reinstall: 'Reinstall',
         update: 'Update',
         details: 'Details and actions',
-        lastRestart: 'Last install requested a restart',
+        lastRestart: 'Restart was required',
+        installedPending: 'Installed. Quit and reopen DeepSeek Harness to apply the change. No reinstall needed.',
+        restartBatchHint: 'Quit and reopen DeepSeek Harness to apply pending updates. No reinstall needed.',
         working: 'Working…',
       },
       zh: {
@@ -157,9 +160,9 @@ window.__ModuleLoader__.load({
         batchUntracked: '请先单独更新或重新安装一次，此插件才会纳入一键更新。',
         batchRunning: '正在检查并更新符合条件的插件…',
         batchNoEligible: '没有符合批量更新条件的插件。',
-        batchAllCurrent: '符合条件的插件均已是最新。',
+        batchAllCurrent: '符合条件的插件未发现远端更新。',
         batchUpdated: '已更新',
-        batchCurrent: '已是最新',
+        batchCurrent: '无远端更新',
         batchFailed: '失败',
         batchSkipped: '已跳过',
         addRepo: '登记仓库',
@@ -200,7 +203,8 @@ window.__ModuleLoader__.load({
         statMissing: '未安装',
         emptyTitle: '还没有登记仓库',
         emptyBody: '输入 Git 地址，或扫描已安装插件。',
-        statusCurrent: '已是最新',
+        statusCurrent: '未发现远端更新',
+        statusUpdateUnknown: '更新状态未知',
         statusRemoteAhead: '远端有更新',
         statusNotInstalled: '未安装',
         statusMissing: '克隆缓存不存在',
@@ -273,7 +277,9 @@ window.__ModuleLoader__.load({
         reinstall: '重新安装',
         update: '更新',
         details: '详情与管理',
-        lastRestart: '上次安装要求重启',
+        lastRestart: '当时需要重启',
+        installedPending: '已安装。完全退出 DeepSeek Harness 再打开即可生效，无需重装。',
+        restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
         working: '处理中…',
       },
     }
@@ -319,7 +325,6 @@ window.__ModuleLoader__.load({
       .dki-package { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
       .dki-version { font-size: 14px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
       .dki-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 8px; font-size: 13px; line-height: 1.5; border: 1px solid transparent; white-space: nowrap; }
-      .dki-badge-ok { color: var(--dsw-alias-state-success-primary, #2f8a4b); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent); }
       .dki-badge-update { color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent); }
       .dki-badge-warn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent); }
       .dki-badge-danger { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
@@ -388,8 +393,9 @@ window.__ModuleLoader__.load({
     }
 
     const STATUS_META = {
-      current: { key: 'statusCurrent', tone: 'ok' },
+      current: { key: 'statusCurrent', tone: 'muted' },
       'update-available': { key: 'statusRemoteAhead', tone: 'update' },
+      'update-unknown': { key: 'statusUpdateUnknown', tone: 'muted' },
       'not-installed': { key: 'statusNotInstalled', tone: 'muted' },
       missing: { key: 'statusMissing', tone: 'warn' },
       error: { key: 'statusError', tone: 'danger' },
@@ -492,8 +498,12 @@ window.__ModuleLoader__.load({
       onRemove,
     }) {
       const installed = repo.installed === true
-      const version = repo.packageVersion ?? repo.installedVersion
+      const version = installed ? repo.installedVersion : repo.packageVersion
       const lastInstall = repo.lastInstall
+      const restartPending = repo.restartPending === true
+      const installOutcome = lastInstall?.application === 'restart-required'
+        ? [tr('lastRestart'), lastInstall.restartReason].filter(Boolean).join(' · ')
+        : lastInstall?.application
       const action = repo.flags?.hasUpdate ? 'update' : installed ? 'reinstall' : 'install'
       const facts = [
         ['branch', repo.branch],
@@ -504,7 +514,7 @@ window.__ModuleLoader__.load({
         ['buildCommand', repo.buildCommand],
         ['lastInstall', lastInstall && [
           `v${lastInstall.version}`, formatDate(lastInstall.at, tr),
-          lastInstall.commit && shortCommit(lastInstall.commit), lastInstall.application,
+          lastInstall.commit && shortCommit(lastInstall.commit), installOutcome,
         ].filter(Boolean).join(' · ')],
         ['archive', lastInstall?.archive],
       ]
@@ -515,16 +525,15 @@ window.__ModuleLoader__.load({
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
             h(StatusBadge, { repo, tr })),
           h('button', {
-            type: 'button', className: 'dki-btn dki-btn-primary',
+            type: 'button', className: restartPending && action === 'reinstall' ? 'dki-btn' : 'dki-btn dki-btn-primary',
             disabled: busy || updatingAll || repo.flags?.canInstall !== true,
             onClick: onInstall,
           }, tr(busy ? 'working' : action))),
         installed && repo.batchEligible === false && repo.packageName !== ID && repo.flags?.canInstall === true
           ? h('div', { className: 'dki-note dki-muted' }, tr('batchUntracked'))
           : null,
-        installed && lastInstall?.application === 'restart-required'
-          ? h('div', { className: 'dki-note dki-note-warn' }, tr('lastRestart'),
-            lastInstall.restartReason ? ` · ${lastInstall.restartReason}` : null)
+        restartPending
+          ? h('div', { className: 'dki-note dki-note-warn' }, tr('installedPending'))
           : null,
         repo.fetchError !== undefined
           ? h('div', { className: 'dki-note dki-note-error' }, `${tr('error')}: ${repo.fetchError}`)
@@ -556,9 +565,10 @@ window.__ModuleLoader__.load({
       if (result === null) return null
       if (result.error) return h('div', { role: 'status', className: 'dki-notice dki-notice-error' }, result.error)
       const { updated, failed, current, skipped } = result
+      const restartCount = updated.filter((item) => item.application === 'restart-required').length
       const counts = [
         ['batchUpdated', updated.length], ['batchCurrent', current], ['batchFailed', failed.length],
-        ['applicationRestart', updated.filter((item) => item.application === 'restart-required').length],
+        ['applicationRestart', restartCount],
         ['applicationOverridden', updated.filter((item) => item.application === 'overridden').length],
       ]
       const summary = updated.length || failed.length
@@ -566,6 +576,7 @@ window.__ModuleLoader__.load({
         : tr(current > 0 ? 'batchAllCurrent' : 'batchNoEligible')
       return h('div', { role: 'status', className: `dki-notice dki-notice-${failed.length ? 'error' : 'info'}` },
         h('div', null, summary),
+        restartCount > 0 ? h('div', null, tr('restartBatchHint')) : null,
         failed.map(({ packageName, reason, detail }) => h('div', { key: packageName },
           `${packageName}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)),
         skipped.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${skipped.join(', ')}`) : null)
@@ -829,7 +840,7 @@ window.__ModuleLoader__.load({
           const result = await post('install', { id: repo.id })
           await reloadAfter()
           const application = result?.result?.application
-          if (application === 'restart-required') notify(tr('applicationRestart'))
+          if (application === 'restart-required') notify(tr('installedPending'), 'info')
           else notify(tr('toastInstalled'))
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error), 'error')
@@ -938,7 +949,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dki-scroll' },
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
           notice !== null
-            ? h('div', { className: `dki-notice dki-notice-${notice.tone}` }, notice.text)
+            ? h('div', { role: 'status', className: `dki-notice dki-notice-${notice.tone}` }, notice.text)
             : null,
 
           h('div', { className: 'dki-stats' },
