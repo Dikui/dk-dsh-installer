@@ -396,6 +396,40 @@ for (const [label, patch, detail] of [
   })
 }
 
+test('settings reject unsafe CA, proxy, skip-verification and installer sources', async (t) => {
+  const { operations, archive, clones, base } = await bundleFixture(t)
+  const valid = {
+    archiveRoot: archive,
+    checkoutRoot: clones,
+    scanRoots: [base],
+    gitTimeoutMs: 20000,
+    commandTimeoutMs: 60000,
+  }
+  const saved = await operations.settings({
+    ...valid,
+    gitCaFile: '/tmp/network-ca.pem',
+    httpsProxy: 'socks5://127.0.0.1:1080',
+    skipTlsVerify: false,
+    installerTarball: 'https://example.com/dk-dsh-installer-1.0.0.tgz',
+  })
+  assert.equal(saved.settings.gitCaFile, '/tmp/network-ca.pem')
+  assert.equal(saved.settings.httpsProxy, 'socks5://127.0.0.1:1080')
+  assert.equal(saved.settings.skipTlsVerify, false)
+  assert.equal(saved.settings.installerTarball, 'https://example.com/dk-dsh-installer-1.0.0.tgz')
+
+  const reject = async (patch, pattern) => {
+    await assert.rejects(operations.settings({ ...valid, ...patch }), (error) =>
+      error.code === 'invalid-settings' && pattern.test(error.detail))
+  }
+  await reject({ gitCaFile: 'relative/network-ca.pem' }, /gitCaFile must be an absolute path/)
+  await reject({ httpsProxy: 'ftp://127.0.0.1:21' }, /http, https, socks4 or socks5/)
+  await reject({ httpsProxy: 'not a url' }, /httpsProxy must be a valid URL/)
+  await reject({ skipTlsVerify: 'yes' }, /skipTlsVerify must be a boolean/)
+  await reject({ installerTarball: 'https://example.com/dk-dsh-installer.zip' }, /must point to a \.tgz/)
+  await reject({ installerTarball: 'relative/dk-dsh-installer.tgz' }, /http\(s\) URL or an absolute \.tgz path/)
+  await reject({ installerTarball: '/tmp/dk-dsh-installer.tar.gz' }, /must be a \.tgz file/)
+})
+
 test('installs only the remote branch and reports updates', async (t) => {
   const { operations, calls, repo, archive, clones, base } = await bundleFixture(t)
   await assert.rejects(operations.settings({

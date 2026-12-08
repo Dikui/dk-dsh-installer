@@ -10,6 +10,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   commandTimeoutMs: 600000,
   defaultBuildCommand: '',
   autoCheckMinutes: 10,
+  gitCaFile: '',
+  httpsProxy: '',
+  skipTlsVerify: false,
+  installerTarball: '',
 })
 
 const STATUS_VALUES = new Set([
@@ -26,6 +30,11 @@ function text(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
 }
 
+/** @param {unknown} value @param {boolean} fallback @returns {boolean} */
+function flag(value, fallback) {
+  return typeof value === 'boolean' ? value : fallback
+}
+
 /** @param {unknown} value @param {number} min @param {number} max @param {number} fallback */
 function milliseconds(value, min, max, fallback) {
   const number = typeof value === 'number' ? value : Number(value)
@@ -40,8 +49,15 @@ function minutes(value, fallback) {
 
 /**
  * Normalize persisted settings while keeping unknown fields out.
+ *
+ * `gitCaFile`, `httpsProxy` and `skipTlsVerify` only reach the git/npm child
+ * processes started by this installer. They never change the machine's git
+ * configuration or any other process.
+ *
+ * `installerTarball` optionally replaces the Installer's own git install
+ * source with an `.tgz` URL or an absolute local path.
  * @param {unknown} input - Raw settings.
- * @returns {{ archiveRoot: string, checkoutRoot: string, scanRoots: string[], gitTimeoutMs: number, commandTimeoutMs: number, defaultBuildCommand: string, autoCheckMinutes: number }} Settings.
+ * @returns {{ archiveRoot: string, checkoutRoot: string, scanRoots: string[], gitTimeoutMs: number, commandTimeoutMs: number, defaultBuildCommand: string, autoCheckMinutes: number, gitCaFile: string, httpsProxy: string, skipTlsVerify: boolean, installerTarball: string }} Settings.
  */
 export function normalizeSettings(input) {
   const value = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {}
@@ -56,10 +72,18 @@ export function normalizeSettings(input) {
     commandTimeoutMs: milliseconds(value.commandTimeoutMs, 10000, 3600000, DEFAULT_SETTINGS.commandTimeoutMs),
     defaultBuildCommand: typeof value.defaultBuildCommand === 'string' ? value.defaultBuildCommand.trim() : '',
     autoCheckMinutes: minutes(value.autoCheckMinutes, DEFAULT_SETTINGS.autoCheckMinutes),
+    // Accept the short names used by early settings documents and the page.
+    gitCaFile: text(value.gitCaFile) ?? text(value.caFile) ?? '',
+    httpsProxy: text(value.httpsProxy) ?? text(value.proxy) ?? '',
+    skipTlsVerify: flag(value.skipTlsVerify, flag(value.insecureSkipTlsVerify, false)),
+    installerTarball: text(value.installerTarball)
+      ?? text(value.installerTarballUrl)
+      ?? text(value.installerTarballPath)
+      ?? '',
   }
 }
 
-/** @param {unknown} value @returns {{ at: string, error?: string, hasUpdate?: boolean } | undefined} */
+/** @param {unknown} value @returns {{ at: string, error?: string, errorReason?: string, hasUpdate?: boolean } | undefined} */
 function normalizeCheck(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const at = text(value.at)
@@ -67,6 +91,8 @@ function normalizeCheck(value) {
   const result = { at }
   const error = text(value.error)
   if (error !== undefined) result.error = error
+  const errorReason = text(value.errorReason)
+  if (errorReason !== undefined) result.errorReason = errorReason
   if (typeof value.hasUpdate === 'boolean') result.hasUpdate = value.hasUpdate
   return result
 }

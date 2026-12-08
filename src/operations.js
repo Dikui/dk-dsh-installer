@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { access, lstat, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { access, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, normalize, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   archiveDirectoryName,
   isInside,
@@ -32,12 +33,14 @@ import {
   pinnedInstallerSpec,
   readUpstreamInstaller,
 } from './installer-update.js'
+import { CERTIFICATE_REASON, isCertificateFailure } from './tls.js'
 
 // Process start stays stable across Client refreshes and Host plugin reloads.
 const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
 // A successful self-install can reload this module before the old request settles.
 const operationLocks = globalThis[Symbol.for('dk-dsh-installer.operation-locks')] ??= new Map()
 const SKIP_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache', '.next', '.turbo', '.output'])
+const MAX_INSTALLER_TARBALL_BYTES = 64 * 1024 * 1024
 
 // Remote checks are independent; a small pool keeps a long registry from costing
 // one network round trip per entry without hammering the same host.
@@ -76,6 +79,18 @@ export class OperationError extends Error {
     this.code = code
     this.detail = detail
   }
+}
+
+/**
+ * Turn a failed child process into an OperationError, keeping certificate
+ * failures distinct from ordinary network failures.
+ * @param {{ stderr?: string, message?: string, timedOut?: boolean }} result - Command result.
+ * @param {string} fallback - Reason code for non-certificate failures.
+ * @returns {OperationError} Failure.
+ */
+function commandFailure(result, fallback) {
+  const detail = String(result?.stderr || result?.message || fallback).slice(-6000)
+  return new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : fallback, detail)
 }
 
 /**
@@ -225,9 +240,9 @@ async function readBundle(repoPath) {
   return { manifest }
 }
 
-/** @param {number} timeout @returns {Promise<any>} Git availability. */
-async function requireGit(timeout) {
-  const result = await git(['--version'], { timeout })
+/** @param {number} timeout @param {Record<string, any>} [settings] @returns {Promise<any>} Git availability. */
+async function requireGit(timeout, settings) {
+  const result = await git(['--version'], { timeout, transport: settings })
   if (!result.ok) throw new OperationError('git-unavailable', result.stderr || result.message)
 }
 
@@ -263,7 +278,7 @@ async function derive(repo, settings, profile) {
   }
 
   const branch = repo.branch ?? 'main'
-  const info = await checkoutInfo(dir, settings.gitTimeoutMs, branch)
+  const info = await checkoutInfo(dir, settings.gitTimeoutMs, branch, settings)
   if (!info.ok) {
     const missing = info.reason === 'missing-path'
     return {
@@ -303,6 +318,8 @@ async function derive(repo, settings, profile) {
   }
 
   const checkFailed = repo.lastCheck?.error !== undefined
+  const checkReason = repo.lastCheck?.errorReason
+    ?? (checkFailed && isCertificateFailure(repo.lastCheck.error) ? CERTIFICATE_REASON : undefined)
   const updateKnown = !checkFailed && tracked && info.remoteCommit !== undefined
   const updateAvailable = updateKnown && repo.lastInstall.commit !== info.remoteCommit
   return {
@@ -313,8 +330,8 @@ async function derive(repo, settings, profile) {
     packageVersion,
     updateAvailable,
     status: statusOf({ installed, updateAvailable, updateKnown, error: checkFailed }),
-    error: undefined,
-    errorDetail: undefined,
+    error: checkReason,
+    errorDetail: checkReason === undefined ? undefined : repo.lastCheck?.error,
     flags: repoFlags({ installed, updateAvailable }),
   }
 }
@@ -347,6 +364,115 @@ async function uniqueArchiveDirectory(name, root) {
     }
   }
   throw new OperationError('operation-error', 'could not allocate a unique archive directory')
+}
+
+/**
+ * Resolve a configured local installer tarball.
+ * @param {string} value - Absolute path, `file:` path or `file://` URL.
+ * @returns {string | undefined} Absolute path.
+ */
+function localInstallerTarball(value) {
+  if (value.startsWith('file://')) {
+    try {
+      return fileURLToPath(value)
+    } catch {
+      return undefined
+    }
+  }
+  if (value.startsWith('file:')) return value.slice('file:'.length)
+  // A relative path would resolve against the installer's process cwd, so only
+  // accept an explicit absolute path (or an absolute file: URL) here.
+  const expanded = expandHome(value)
+  return isAbsolute(expanded) ? expanded : undefined
+}
+
+/**
+ * Validate an installer tarball and return its manifest.
+ * @param {string} path - Local `.tgz` path.
+ * @param {any} settings - Installer settings.
+ * @returns {Promise<any>} Manifest.
+ */
+async function installerTarballManifest(path, settings) {
+  const result = await readTarballManifest(path, settings.commandTimeoutMs)
+  if (!result.ok) {
+    throw new OperationError('installer-source-invalid', `${path}: ${result.detail ?? result.reason}`)
+  }
+  const manifest = result.manifest
+  if (manifest?.name !== INSTALLER_PACKAGE) {
+    throw new OperationError('installer-source-invalid', `${path} contains ${manifest?.name ?? 'no package'}, expected ${INSTALLER_PACKAGE}`)
+  }
+  bundlePatchFiles(manifest)
+  return manifest
+}
+
+/**
+ * Resolve the spec handed to the DSH plugin manager for a self-update.
+ *
+ * The default stays the pinned GitHub commit. A configured `.tgz` URL or local
+ * file is downloaded/validated first, so the update no longer requires pnpm to
+ * run `git clone` against github.com.
+ * @param {any} settings - Installer settings.
+ * @param {{ commit: string, version: string }} candidate - Checked Installer candidate.
+ * @param {typeof fetch} fetchInstaller - Fetch implementation.
+ * @returns {Promise<string>} `github:` or `file:` spec.
+ */
+async function installerInstallSpec(settings, candidate, fetchInstaller) {
+  const configured = typeof settings.installerTarball === 'string' ? settings.installerTarball.trim() : ''
+  if (configured.length === 0) return pinnedInstallerSpec(candidate.commit)
+
+  let tarball
+  if (/^https?:\/\//i.test(configured)) {
+    let response
+    try {
+      response = await fetchInstaller(configured, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(settings.commandTimeoutMs),
+      })
+    } catch (error) {
+      const detail = String(error?.message ?? error).slice(-6000)
+      throw new OperationError(isCertificateFailure(error) ? CERTIFICATE_REASON : 'installer-source-failed', detail)
+    }
+    if (response === undefined || response === null || !response.ok) {
+      await response?.body?.cancel?.()
+      throw new OperationError('installer-source-failed', `the installer tarball URL returned HTTP ${response?.status ?? 'no response'}`)
+    }
+    const declared = Number(response.headers?.get?.('content-length'))
+    if (Number.isFinite(declared) && declared > MAX_INSTALLER_TARBALL_BYTES) {
+      await response.body?.cancel?.()
+      throw new OperationError('installer-source-failed', 'the installer tarball is too large')
+    }
+    let bytes
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+      const detail = String(error?.message ?? error).slice(-6000)
+      throw new OperationError(isCertificateFailure(error) ? CERTIFICATE_REASON : 'installer-source-failed', detail)
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_INSTALLER_TARBALL_BYTES) {
+      throw new OperationError('installer-source-failed', 'the installer tarball is empty or too large')
+    }
+    const archiveRoot = resolve(expandHome(settings.archiveRoot))
+    const directory = await uniqueArchiveDirectory(`${INSTALLER_PACKAGE}-update`, archiveRoot)
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    tarball = join(directory, `${INSTALLER_PACKAGE}-${candidate.version}.tgz`)
+    await writeFile(tarball, bytes, { mode: 0o600 })
+  } else {
+    const local = localInstallerTarball(configured)
+    if (local === undefined) {
+      throw new OperationError('invalid-settings', 'installerTarball must be an http(s) URL or an absolute .tgz path')
+    }
+    const info = await stat(local).catch(() => undefined)
+    if (info === undefined || !info.isFile()) {
+      throw new OperationError('installer-source-missing', `the installer tarball does not exist: ${local}`)
+    }
+    tarball = local
+  }
+
+  const manifest = await installerTarballManifest(tarball, settings)
+  if (manifest.version !== candidate.version) {
+    throw new OperationError('manifest-mismatch', `the installer tarball is ${manifest.version}, but the checked commit is ${candidate.version}`)
+  }
+  return `file:${tarball}`
 }
 
 /**
@@ -421,7 +547,11 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         setInstaller('current')
       }
     } catch (error) {
-      setInstaller('check-error', { detail: String(error?.detail ?? error?.message ?? error).slice(-1000) })
+      const detail = String(error?.detail ?? error?.message ?? error).slice(-1000)
+      setInstaller('check-error', {
+        detail,
+        ...(isCertificateFailure(error) ? { reason: CERTIFICATE_REASON } : {}),
+      })
     }
     return { installer }
   })
@@ -435,7 +565,8 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       if (!(await newerThanInstalled(candidate.version))) throw new OperationError('installer-check-required')
       const manager = ctx.get?.('pluginManager')
       if (typeof manager?.installBundle !== 'function') throw new OperationError('no-plugin-manager')
-      const result = await manager.installBundle(pinnedInstallerSpec(commit), {
+      const spec = await installerInstallSpec(store.settings(), candidate, fetchInstaller)
+      const result = await manager.installBundle(spec, {
         expected: { name: INSTALLER_PACKAGE, version: candidate.version }, enabled: true,
       })
       if (!['applied', 'restart-required', 'overridden'].includes(result?.application) || result?.error !== undefined) {
@@ -452,7 +583,8 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     } catch (error) {
       setInstaller('unchecked')
       if (error instanceof OperationError) throw error
-      throw new OperationError('install-failed', String(error?.message ?? error).slice(-6000))
+      const detail = String(error?.message ?? error).slice(-6000)
+      throw new OperationError(isCertificateFailure(error) ? CERTIFICATE_REASON : 'install-failed', detail)
     }
   })
 
@@ -491,7 +623,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     async checkAll() {
       const settings = store.settings()
       const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
-      if (entries.length > 0) await requireGit(settings.gitTimeoutMs)
+      if (entries.length > 0) await requireGit(settings.gitTimeoutMs, settings)
       // Entries sharing a clone directory must not fetch into it at the same
       // time, so group by directory and keep each group sequential.
       const groups = new Map()
@@ -512,6 +644,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
               cachePath(current.url, settings.checkoutRoot),
               current.branch ?? 'main',
               settings.gitTimeoutMs * 3,
+              settings,
             )
             fetched[index] = result.ok ? { ok: true } : { ok: false, error: result.stderr || result.message || 'fetch-failed' }
           } catch (error) {
@@ -525,7 +658,10 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         const fetchError = fetched[index].ok ? undefined : fetched[index].error
         const lastCheck = {
           at: new Date().toISOString(),
-          ...(fetchError === undefined ? {} : { error: fetchError }),
+          ...(fetchError === undefined ? {} : {
+            error: fetchError,
+            ...(isCertificateFailure(fetchError) ? { errorReason: CERTIFICATE_REASON } : {}),
+          }),
         }
         try {
           repo = await inspect(store, { ...current, lastCheck }, ctx)
@@ -547,7 +683,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
 
     async register(input) {
       const settings = store.settings()
-      await requireGit(settings.gitTimeoutMs)
+      await requireGit(settings.gitTimeoutMs, settings)
       const urlValue = typeof input.url === 'string' ? input.url.trim() : ''
       if (urlValue.length === 0) {
         throw new OperationError('invalid-request', 'a git URL is required; local checkouts are no longer registered')
@@ -561,26 +697,26 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       await mkdir(root, { recursive: true, mode: 0o700 })
       const dir = cachePath(urlValue, settings.checkoutRoot)
       let cloned = false
-      const existing = await checkoutInfo(dir, settings.gitTimeoutMs)
+      const existing = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
       if (existing.ok) {
         if (!sameRemote(existing.remote, urlValue)) {
           throw new OperationError('clone-failed', `${dir} already tracks ${existing.remote || 'another remote'}`)
         }
       } else if (existing.reason === 'missing-path') {
-        const clonedResult = await cloneRepo(urlValue, dir, settings.commandTimeoutMs)
+        const clonedResult = await cloneRepo(urlValue, dir, settings.commandTimeoutMs, settings)
         if (!clonedResult.ok) {
           await rm(dir, { recursive: true, force: true })
-          throw new OperationError(clonedResult.timedOut ? 'timeout' : 'clone-failed', clonedResult.stderr || clonedResult.message)
+          throw commandFailure(clonedResult, clonedResult.timedOut ? 'timeout' : 'clone-failed')
         }
         cloned = true
       } else {
         throw new OperationError(existing.reason, existing.detail)
       }
 
-      const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3)
-      if (!fetched.ok) throw new OperationError(fetched.timedOut ? 'timeout' : 'fetch-failed', fetched.stderr || fetched.message)
-      const moved = await checkoutRemote(dir, branch, settings.gitTimeoutMs)
-      if (!moved.ok) throw new OperationError(moved.timedOut ? 'timeout' : 'branch-missing', moved.stderr || moved.message)
+      const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings)
+      if (!fetched.ok) throw commandFailure(fetched, fetched.timedOut ? 'timeout' : 'fetch-failed')
+      const moved = await checkoutRemote(dir, branch, settings.gitTimeoutMs, settings)
+      if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
 
       const bundle = await readBundle(dir)
       const duplicate = store.repos().find((repo) => repo.packageName === bundle.manifest.name)
@@ -638,6 +774,45 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           || input.autoCheckMinutes > 1440)) {
         throw new OperationError('invalid-settings', 'autoCheckMinutes must be an integer between 0 and 1440')
       }
+      if (normalized.gitCaFile.length > 0 && !isAbsolute(expandHome(normalized.gitCaFile))) {
+        throw new OperationError('invalid-settings', 'gitCaFile must be an absolute path to a PEM bundle')
+      }
+      if (normalized.httpsProxy.length > 0) {
+        let proxy
+        try {
+          proxy = new URL(normalized.httpsProxy)
+        } catch {
+          throw new OperationError('invalid-settings', 'httpsProxy must be a valid URL')
+        }
+        if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(proxy.protocol)) {
+          throw new OperationError('invalid-settings', 'httpsProxy must use http, https, socks4 or socks5')
+        }
+      }
+      if (input.skipTlsVerify !== undefined && typeof input.skipTlsVerify !== 'boolean') {
+        throw new OperationError('invalid-settings', 'skipTlsVerify must be a boolean')
+      }
+      if (normalized.installerTarball.length > 0) {
+        const value = normalized.installerTarball
+        if (/^https?:\/\//i.test(value)) {
+          let url
+          try {
+            url = new URL(value)
+          } catch {
+            throw new OperationError('invalid-settings', 'installerTarball must be a valid URL')
+          }
+          if (!url.pathname.toLowerCase().endsWith('.tgz')) {
+            throw new OperationError('invalid-settings', 'installerTarball URL must point to a .tgz')
+          }
+        } else {
+          const local = localInstallerTarball(value)
+          if (local === undefined || !isAbsolute(local)) {
+            throw new OperationError('invalid-settings', 'installerTarball must be an http(s) URL or an absolute .tgz path')
+          }
+          if (!local.toLowerCase().endsWith('.tgz')) {
+            throw new OperationError('invalid-settings', 'installerTarball must be a .tgz file')
+          }
+        }
+      }
       const saved = await store.setSettings(normalized)
       return { settings: saved }
     },
@@ -656,44 +831,46 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         }
         if (batch && !(await eligible())) return { status: 'skipped' }
         const settings = store.settings()
-        if (!batch) await requireGit(settings.gitTimeoutMs)
+        if (!batch) await requireGit(settings.gitTimeoutMs, settings)
         if (repo.url === undefined) throw new OperationError('no-remote-url', 'the entry has no git URL')
         const branch = repo.branch ?? 'main'
         const dir = cachePath(repo.url, settings.checkoutRoot)
 
-        let info = await checkoutInfo(dir, settings.gitTimeoutMs)
+        let info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
         if (!info.ok && info.reason === 'missing-path') {
-          const cloned = await cloneRepo(repo.url, dir, settings.commandTimeoutMs)
+          const cloned = await cloneRepo(repo.url, dir, settings.commandTimeoutMs, settings)
           if (!cloned.ok) {
             await rm(dir, { recursive: true, force: true })
-            throw new OperationError(cloned.timedOut ? 'timeout' : 'clone-failed', cloned.stderr || cloned.message)
+            throw commandFailure(cloned, cloned.timedOut ? 'timeout' : 'clone-failed')
           }
-          info = await checkoutInfo(dir, settings.gitTimeoutMs)
+          info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
         }
         if (!info.ok) throw new OperationError(info.reason, info.detail)
         if (!sameRemote(info.remote, repo.url)) {
           throw new OperationError('clone-mismatch', `the clone tracks ${info.remote || 'no remote'}, expected ${repo.url}`)
         }
 
-        const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3)
+        const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings)
         if (!fetched.ok) {
           const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
           const error = (fetched.stderr || fetched.message || code).slice(-6000)
           await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
-          throw new OperationError(code, error)
+          throw commandFailure(fetched, code)
         }
         const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
-          cwd: dir, timeout: settings.gitTimeoutMs,
+          cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
         })
-        if (!tip.ok) throw new OperationError(tip.timedOut ? 'timeout' : 'branch-missing', tip.stderr || tip.message)
+        if (!tip.ok) throw commandFailure(tip, tip.timedOut ? 'timeout' : 'branch-missing')
         const commit = tip.stdout.trim()
         if (batch) {
           const hasUpdate = repo.lastInstall.commit !== commit
           await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
           if (!hasUpdate) return { status: 'current' }
         }
-        const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], { cwd: dir, timeout: settings.gitTimeoutMs })
-        if (!moved.ok) throw new OperationError(moved.timedOut ? 'timeout' : 'branch-missing', moved.stderr || moved.message)
+        const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], {
+          cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
+        })
+        if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
 
         const archiveRoot = resolve(expandHome(settings.archiveRoot))
         const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
@@ -728,7 +905,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
             expected: { name: packed.manifest.name, version: packed.manifest.version },
           })
         } catch (error) {
-          throw new OperationError('install-failed', error instanceof Error ? error.message : String(error))
+          throw commandOrInstallFailure(error, 'install-failed')
         }
         if (result === undefined || result === null || result.application === 'failed' || result.application === 'cancelled' || result.error !== undefined) {
           const detail = result?.error?.detail
@@ -736,7 +913,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
             ?? result?.packageResult?.output
             ?? result?.restartReason
             ?? 'the plugin manager rejected the installation'
-          throw new OperationError('install-failed', String(detail).slice(-6000))
+          throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', String(detail).slice(-6000))
         }
 
         const profile = await readProfile(ctx)
@@ -815,7 +992,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         try {
           result = await manager.removeBundle(repo.packageName)
         } catch (error) {
-          throw new OperationError('uninstall-failed', error instanceof Error ? error.message : String(error))
+          throw commandOrInstallFailure(error, 'uninstall-failed')
         }
         if (result === undefined || result === null || result.application === 'failed' || result.application === 'cancelled' || result.error !== undefined) {
           throw new OperationError('uninstall-failed', String(result?.error?.detail ?? result?.error?.code ?? 'the plugin manager rejected the removal'))
@@ -895,7 +1072,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         if (trackedInstall(repo, spec, profile.dir)) candidates.push(repo)
         else result.skipped.push(repo.packageName)
       }
-      if (candidates.length > 0) await requireGit(store.settings().gitTimeoutMs)
+      if (candidates.length > 0) await requireGit(store.settings().gitTimeoutMs, store.settings())
       for (const repo of candidates) {
         const { id, packageName } = repo
         try {
@@ -912,6 +1089,17 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       return result
     }),
   }
+}
+
+/**
+ * Wrap a plugin-manager exception without hiding a certificate failure.
+ * @param {any} error - Caught value.
+ * @param {string} fallback - Reason code for ordinary failures.
+ * @returns {OperationError} Failure.
+ */
+function commandOrInstallFailure(error, fallback) {
+  const detail = String(error instanceof Error ? error.message : error).slice(-6000)
+  return new OperationError(isCertificateFailure(error) ? CERTIFICATE_REASON : fallback, detail)
 }
 
 /** Prefer HTTPS in scan suggestions only; never rewrite a checkout or a manually supplied remote. */
