@@ -79,7 +79,7 @@
   "reasonNotDirectory": "The clone cache path is not a directory.",
   "reasonNotGit": "The clone cache is not a git repository root.",
   "reasonNoManifest": "No package.json was found at the repository root.",
-  "reasonNotBundle": "The package does not declare a dsh.bundle.patch file.",
+  "reasonNotBundle": "The bundle’s patch files could not be validated.",
   "reasonDuplicate": "This package is already registered.",
   "reasonNoPluginManager": "The profile plugin manager service is unavailable. Open this page in a profile that has plugin management enabled.",
   "reasonInstallFailed": "The plugin manager could not install the package.",

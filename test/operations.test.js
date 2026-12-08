@@ -7,18 +7,6 @@ import { join } from 'node:path'
 import { openStore } from '../src/store.js'
 import { createOperations } from '../src/operations.js'
 
-const cleanups = []
-
-test.after(async () => {
-  for (const cleanup of cleanups.reverse()) {
-    try {
-      await cleanup()
-    } catch {
-      // Best effort in a temporary directory.
-    }
-  }
-})
-
 function git(repo, ...args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
 }
@@ -68,14 +56,14 @@ test('scan suggests HTTPS for standard GitHub SSH remotes only', async (t) => {
   assert.equal(git(checkout, 'config', 'remote.origin.url'), origin)
 })
 
-test('installs only the remote branch and reports updates', async () => {
+async function bundleFixture(t, patch = './cordis.patch.yml', files) {
   const base = await mkdtemp(join(tmpdir(), 'dki-operations-'))
   const home = join(base, 'home')
   const profile = join(home, 'profiles', 'desktop')
   const repo = join(base, 'repo')
   const archive = join(base, 'archive')
   const clones = join(base, 'clones')
-  cleanups.push(() => rm(base, { recursive: true, force: true }))
+  t.after(() => rm(base, { recursive: true, force: true }))
 
   await mkdir(profile, { recursive: true })
   await mkdir(repo, { recursive: true })
@@ -85,8 +73,11 @@ test('installs only the remote branch and reports updates', async () => {
     version: '0.0.1',
     private: true,
     type: 'module',
-    dsh: { bundle: { patch: './cordis.patch.yml' } },
+    dsh: { bundle: { patch } },
+    files,
   }, null, 2))
+  await mkdir(join(repo, 'modules', 'extra'), { recursive: true })
+  await writeFile(join(repo, 'modules/extra/cordis.patch.yml'), '[]\n')
   await writeFile(join(repo, 'cordis.patch.yml'), "- insert:\n    - id: demo-plugin\n      name: 'demo-plugin'\n")
   await writeFile(join(repo, 'index.js'), 'export function apply() {}\n')
   git(repo, 'init', '-q', '-b', 'main')
@@ -101,7 +92,7 @@ test('installs only the remote branch and reports updates', async () => {
   process.env.DSH_HOME = home
   process.env.DSH_PROFILE_DIR = profile
   process.env.DSH_PROFILE = 'desktop'
-  cleanups.push(() => {
+  t.after(() => {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
     if (previousProfile === undefined) delete process.env.DSH_PROFILE_DIR
@@ -111,8 +102,9 @@ test('installs only the remote branch and reports updates', async () => {
   })
 
   const store = await openStore({})
-  cleanups.push(() => store.close())
+  t.after(() => store.close())
   const calls = []
+  // Stand in for the profile plugin manager; git clones and npm tarballs are real.
   const manager = {
     async installBundle(spec, options) {
       calls.push({ operation: 'install', spec, options })
@@ -139,15 +131,6 @@ test('installs only the remote branch and reports updates', async () => {
   }
   const operations = createOperations({ get: (name) => (name === 'pluginManager' ? manager : undefined) }, store)
 
-  await assert.rejects(operations.settings({
-    archiveRoot: archive,
-    checkoutRoot: clones,
-    scanRoots: [base],
-    gitTimeoutMs: 20000,
-    commandTimeoutMs: 60000,
-    autoCheckMinutes: 12.5,
-  }), (error) => error?.code === 'invalid-settings' && /autoCheckMinutes/.test(error?.detail ?? ''))
-
   await operations.settings({
     archiveRoot: archive,
     checkoutRoot: clones,
@@ -156,6 +139,61 @@ test('installs only the remote branch and reports updates', async () => {
     commandTimeoutMs: 60000,
     defaultBuildCommand: '',
   })
+
+  return { operations, calls, repo, archive, clones, base }
+}
+
+// Medium regression: Helm declares multiple package-relative patch files.
+const multiPatch = ['./cordis.patch.yml', './modules/extra/cordis.patch.yml']
+test('registers a bundle with multiple patch files', async (t) => {
+  const { operations, repo } = await bundleFixture(t, multiPatch)
+  const registered = await operations.register({ url: repo })
+  assert.equal(registered.repo.status, 'not-installed')
+})
+
+test('installs a packed bundle with multiple patch files', async (t) => {
+  const { operations, repo } = await bundleFixture(t, multiPatch)
+  const registered = await operations.register({ url: repo })
+  const installed = await operations.install(registered.repo.id)
+  assert.equal(installed.repo.status, 'current')
+})
+
+// Medium spec: finding another patch with the same filename cannot satisfy a missing entry.
+test('refuses installation when the tarball omits the second declared patch', async (t) => {
+  const { operations, repo, calls } = await bundleFixture(t, [...multiPatch].reverse(), ['modules'])
+  const registered = await operations.register({ url: repo })
+  await assert.rejects(operations.install(registered.repo.id), (error) =>
+    error.code === 'not-bundle' && error.detail === 'the tarball does not include cordis.patch.yml')
+  assert.equal(calls.length, 0)
+})
+
+// Medium spec: all array entries have the same validation requirements as a single patch.
+for (const [label, patch, detail] of [
+  ['an empty list', [], 'dsh.bundle.patch'],
+  ['a blank path', [multiPatch[0], ' '], 'dsh.bundle.patch'],
+  ['a non-string path', [multiPatch[0], null], 'dsh.bundle.patch'],
+  ['a missing file', [multiPatch[0], './missing.yml'], 'missing.yml'],
+  ['a directory', [multiPatch[0], './modules'], 'modules'],
+  ['a path outside the package', [multiPatch[0], '../outside.yml'], 'relative to the package'],
+]) {
+  test(`refuses to register a patch declaration with ${label}`, async (t) => {
+    const { operations, repo } = await bundleFixture(t, patch)
+    await assert.rejects(operations.register({ url: repo }), (error) =>
+      error.code === 'not-bundle' && error.detail.includes(detail))
+    assert.deepEqual((await operations.list()).repos, [])
+  })
+}
+
+test('installs only the remote branch and reports updates', async (t) => {
+  const { operations, calls, repo, archive, clones, base } = await bundleFixture(t)
+  await assert.rejects(operations.settings({
+    archiveRoot: archive,
+    checkoutRoot: clones,
+    scanRoots: [base],
+    gitTimeoutMs: 20000,
+    commandTimeoutMs: 60000,
+    autoCheckMinutes: 12.5,
+  }), (error) => error?.code === 'invalid-settings' && /autoCheckMinutes/.test(error?.detail ?? ''))
 
   await assert.rejects(operations.register({}), (error) => error?.code === 'invalid-request')
 

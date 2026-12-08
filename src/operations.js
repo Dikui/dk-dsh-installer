@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { access, lstat, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import {
   archiveDirectoryName,
   isInside,
@@ -22,7 +22,7 @@ import {
   readJson,
   readTarballManifest,
   sameRemote,
-  tarballContains,
+  listTarballEntries,
 } from './git.js'
 
 const INSTALLER_PACKAGE = 'dk-dsh-installer'
@@ -103,10 +103,26 @@ async function installedManifest(spec, profileDir, timeout) {
   return result.ok ? result.value : undefined
 }
 
+/** @param {any} manifest @returns {string[]} Package-relative patch files in declaration order. */
+function bundlePatchFiles(manifest) {
+  const value = manifest.dsh?.bundle?.patch
+  const files = Array.isArray(value) ? value : [value]
+  if (!files.length || files.some((file) => typeof file !== 'string' || !file.trim())) {
+    throw new OperationError('not-bundle', `${manifest.name}: dsh.bundle.patch must be a file path or a non-empty list of file paths`)
+  }
+  return files.map((file) => {
+    const path = normalize(file)
+    if (isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`)) {
+      throw new OperationError('not-bundle', `${manifest.name}: ${file} must be relative to the package directory`)
+    }
+    return path
+  })
+}
+
 /**
  * Validate that a directory is a local plugin bundle.
  * @param {string} repoPath - Repository root.
- * @returns {Promise<{ manifest: any, patchPath: string }>} Bundle facts.
+ * @returns {Promise<{ manifest: any }>} Bundle facts.
  */
 async function readBundle(repoPath) {
   const result = await readJson(join(repoPath, 'package.json'))
@@ -117,17 +133,15 @@ async function readBundle(repoPath) {
   }
   const name = typeof manifest.name === 'string' ? manifest.name.trim() : ''
   const version = typeof manifest.version === 'string' ? manifest.version.trim() : ''
-  const patch = manifest?.dsh?.bundle?.patch
   if (name.length === 0 || version.length === 0) throw new OperationError('no-manifest', 'package name or version is missing')
-  if (typeof patch !== 'string' || patch.trim().length === 0) throw new OperationError('not-bundle', `${name} has no dsh.bundle.patch`)
-  const patchPath = resolve(repoPath, patch)
-  if (!isInside(repoPath, patchPath)) throw new OperationError('not-bundle', `${name} points outside its own directory`)
-  try {
-    await access(patchPath)
-  } catch {
-    throw new OperationError('not-bundle', `${name} declares ${patch}, but the file does not exist`)
+  const root = await realpath(repoPath)
+  for (const patch of bundlePatchFiles(manifest)) {
+    const path = await realpath(join(root, patch)).catch(() => undefined)
+    if (path === undefined) throw new OperationError('not-bundle', `${name} declares ${patch}, but the file is missing or inaccessible`)
+    if (!isInside(root, path)) throw new OperationError('not-bundle', `${name}: ${patch} points outside its own directory`)
+    if (!(await stat(path)).isFile()) throw new OperationError('not-bundle', `${name}: ${patch} is not a file`)
   }
-  return { manifest, patchPath }
+  return { manifest }
 }
 
 /** @param {number} timeout @returns {Promise<any>} Git availability. */
@@ -501,13 +515,13 @@ export function createOperations(ctx, store) {
         if (typeof packed.manifest.version !== 'string' || packed.manifest.version.length === 0) {
           throw new OperationError('manifest-mismatch', 'packed package has no version')
         }
-        const patch = packed.manifest?.dsh?.bundle?.patch
-        if (typeof patch !== 'string' || patch.trim().length === 0) {
-          throw new OperationError('not-bundle', 'packed package has no dsh.bundle.patch')
-        }
-        const containsPatch = await tarballContains(packed.tarball, patch, settings.commandTimeoutMs)
-        if (!containsPatch.ok || !containsPatch.contains) {
-          throw new OperationError('not-bundle', `the tarball does not include ${patch}`)
+        const patches = bundlePatchFiles(packed.manifest)
+        const listing = await listTarballEntries(packed.tarball, settings.commandTimeoutMs)
+        if (!listing.ok) throw new OperationError(listing.reason, listing.detail)
+        for (const patch of patches) {
+          if (!listing.entries.has(`package/${patch.split(sep).join('/')}`)) {
+            throw new OperationError('not-bundle', `the tarball does not include ${patch}`)
+          }
         }
 
         const manager = ctx.get?.('pluginManager')

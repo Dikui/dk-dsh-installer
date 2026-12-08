@@ -313,21 +313,17 @@ export async function readTarballManifest(tarball, timeout) {
 }
 
 /**
- * Whether an npm tarball includes a file, expressed relative to the package root.
+ * List npm tarball entries once so every declared patch can be checked by its exact path.
  * @param {string} tarball - Tarball path.
- * @param {string} relativePath - File path inside the package.
  * @param {number} timeout - Command timeout.
- * @returns {Promise<{ ok: true, contains: boolean } | { ok: false, reason: string, detail?: string }>} Result.
+ * @returns {Promise<{ ok: true, entries: Set<string> } | { ok: false, reason: string, detail?: string }>} Result.
  */
-export async function tarballContains(tarball, relativePath, timeout) {
+export async function listTarballEntries(tarball, timeout) {
   const tar = await resolveExecutable('tar')
   if (tar === null) return { ok: false, reason: 'pack-failed', detail: 'tar is not available' }
   const result = await run(tar, ['-tzf', tarball], { timeout })
   if (!result.ok) return { ok: false, reason: 'pack-failed', detail: result.stderr || result.message }
-  const normalized = String(relativePath).replace(/^\.\//, '').replace(/\\/g, '/')
-  const wanted = `package/${normalized}`
-  const entries = result.stdout.split('\n').map((entry) => entry.trim()).filter(Boolean)
-  return { ok: true, contains: entries.includes(wanted) || entries.some((entry) => entry.endsWith(`/${normalized}`)) }
+  return { ok: true, entries: new Set(result.stdout.split(/\r?\n/)) }
 }
 
 /**

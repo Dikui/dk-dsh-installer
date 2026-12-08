@@ -29,7 +29,7 @@
 5. 确认克隆根就是包根、`dsh.bundle.patch` 存在。
 6. 可选执行仓库级构建命令（`/bin/sh -c`，cwd 为克隆缓存目录）。
 7. `npm pack` 到 `<archiveRoot>/<包名>-<时间戳>/`。
-8. 用 `tar` 读取 tgz 里的 `package/package.json`，校验包名、版本、`dsh.bundle.patch` 声明及文件确实存在。
+8. 用 `tar` 读取 tgz 里的 `package/package.json`，校验包名、版本和 `dsh.bundle.patch` 声明。该字段可以是一个路径，也可以是非空路径列表；每个补丁都必须出现在包内声明的位置。
 9. 调用 `pluginManager.installBundle('file:<tgz>', { enabled: true, expected: { name, version } })`。
 10. 校验 profile 的依赖指向该 tgz、`node_modules/<name>` 不是符号链接、真实路径不在克隆缓存目录内、安装版本与 manifest 一致、锁文件没有 `link:` 指向克隆缓存。
 11. 记录 `lastInstall`（远端 commit、tarball、application）。

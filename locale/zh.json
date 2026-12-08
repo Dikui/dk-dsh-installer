@@ -79,7 +79,7 @@
   "reasonNotDirectory": "克隆缓存路径不是目录。",
   "reasonNotGit": "克隆缓存不是 git 仓库根目录。",
   "reasonNoManifest": "仓库根目录没有 package.json。",
-  "reasonNotBundle": "包没有声明 dsh.bundle.patch。",
+  "reasonNotBundle": "插件包的补丁文件校验失败。",
   "reasonDuplicate": "这个包已经登记过了。",
   "reasonNoPluginManager": "当前 profile 的插件管理服务不可用。请在启用插件管理的 profile 中打开此页面。",
   "reasonInstallFailed": "插件管理器无法安装这个包。",
