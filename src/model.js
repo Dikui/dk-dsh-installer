@@ -124,6 +124,21 @@ function normalizeInstall(value) {
   return Object.fromEntries(Object.entries(result).filter(([, item]) => item !== undefined))
 }
 
+// The registry is shared; a failed replacement only describes the affected profile.
+function normalizeSwitchFailures(value) {
+  if (!Array.isArray(value)) return undefined
+  const failures = value.flatMap((failure) => {
+    const profileDir = text(failure?.profileDir)
+    if (profileDir === undefined) return []
+    return [{
+      profileDir, detail: text(failure.detail), tarball: text(failure.tarball),
+      hostRun: text(failure.hostRun), restartReason: text(failure.restartReason),
+      developmentTargets: Array.isArray(failure.developmentTargets) ? failure.developmentTargets.map(text).filter(Boolean) : [],
+    }]
+  })
+  return failures.length > 0 ? failures : undefined
+}
+
 /**
  * Normalize one registry entry. Remote entries keep their URL and branch; local
  * git and tarball entries keep an absolute `path` instead. A source is never
@@ -148,6 +163,7 @@ export function normalizeRepo(input) {
     addedAt: text(input.addedAt),
     lastCheck: normalizeCheck(input.lastCheck),
     lastInstall: normalizeInstall(input.lastInstall),
+    switchFailures: normalizeSwitchFailures(input.switchFailures),
   }
   if (source === 'git') {
     repo.url = text(input.url)

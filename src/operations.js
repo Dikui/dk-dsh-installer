@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { access, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { access, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { basename, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -38,6 +38,7 @@ import {
 } from './installer-update.js'
 import { CERTIFICATE_REASON, isCertificateFailure } from './tls.js'
 import { activationState, attemptActivation, disposeActivation } from './activation.js'
+import { inspectPackage, readProfileLock } from './profile-resolution.js'
 
 // Process start stays stable across Client refreshes and Host plugin reloads.
 const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
@@ -144,7 +145,7 @@ function profileName(ctx, dir) {
 
 /**
  * @param {any} [ctx] - Host context.
- * @returns {Promise<{ dir: string, name: string, manifest: any, path: string }>} Profile manifest.
+ * @returns {Promise<{ dir: string, name: string, manifest: any, path: string, lock: Awaited<ReturnType<typeof readProfileLock>> }>} Profile snapshot.
  */
 async function readProfile(ctx) {
   const dir = profileDirectory(ctx)
@@ -154,7 +155,7 @@ async function readProfile(ctx) {
   if (result.value === null || typeof result.value !== 'object' || Array.isArray(result.value)) {
     throw new OperationError('profile-missing', `${path} is not a profile manifest`)
   }
-  return { dir, name: profileName(ctx, dir), manifest: result.value, path }
+  return { dir, name: profileName(ctx, dir), manifest: result.value, path, lock: await readProfileLock(dir) }
 }
 
 /** @param {any} manifest @param {string} name @returns {string | undefined} Saved dependency spec. */
@@ -184,10 +185,61 @@ function dependencyPath(spec, profileDir) {
  * produced. Remote and local git installs are pinned by commit, tarball
  * registrations by the digest of the archive that was installed.
  */
-function trackedInstall(repo, spec, profileDir) {
+function trackedInstall(repo, profile, installed) {
+  const { spec, developmentLink } = installed
   const last = repo.lastInstall
-  if (!spec || !last?.tarball || dependencyPath(spec, profileDir) !== resolve(last.tarball)) return false
+  if (profile.lock.error || developmentLink || switchFailureFor(repo, profile)
+    || !spec || !last?.tarball || dependencyPath(spec, profile.dir) !== resolve(last.tarball)) return false
   return sourceOf(repo) === 'tgz' ? typeof last.digest === 'string' : typeof last.commit === 'string'
+}
+
+function profilePackage(profile, name) {
+  return inspectPackage(profile, name, dependencySpec(profile.manifest, name))
+}
+
+function switchFailureFor(repo, profile) {
+  const dir = resolve(profile.dir)
+  return repo.switchFailures?.find((failure) => failure.profileDir === dir)
+}
+
+function switchFailuresAfter(repo, profile, next) {
+  const dir = resolve(profile.dir)
+  const failures = (repo.switchFailures ?? []).filter((failure) => failure.profileDir !== dir)
+  if (next !== undefined) failures.push({ profileDir: dir, ...next })
+  return { switchFailures: failures.length > 0 ? failures : undefined }
+}
+
+function requireProfileLock(profile) {
+  if (profile.lock.error) throw new OperationError('profile-resolution', profile.lock.error)
+}
+
+async function verifyPackagedInstall(ctx, packed, developmentTargets) {
+  const profile = await readProfile(ctx)
+  requireProfileLock(profile)
+  const name = packed.manifest.name
+  const { spec, resolution, moduleDir, moduleReal, developmentLink } = await profilePackage(profile, name)
+  const archive = resolve(packed.tarball)
+  if (spec === undefined) throw new OperationError('install-failed', 'the profile does not list the package after installation')
+  if (dependencyPath(spec, profile.dir) !== archive) {
+    throw new OperationError('install-failed', `the profile saved ${spec}, not the new tarball`)
+  }
+  if (developmentLink !== undefined || (moduleReal !== undefined && developmentTargets.some((dir) => isInside(dir, moduleReal)))) {
+    throw new OperationError('install-failed', `the package still resolves to a development checkout: ${developmentLink ?? moduleReal}`)
+  }
+  // pnpm may append peer/patch qualifiers to the importer's tarball reference.
+  const resolutionPath = typeof resolution === 'string'
+    ? dependencyPath(resolution, profile.dir) : undefined
+  const qualifiedPath = typeof resolution === 'string'
+    ? dependencyPath(resolution.replace(/\.tgz(?=\(|::).+$/i, '.tgz'), profile.dir) : undefined
+  if (profile.lock.present && resolutionPath !== archive && qualifiedPath !== archive) {
+    throw new OperationError('install-failed', `pnpm-lock.yaml resolved ${name} to ${resolution ?? 'no entry'}, not the new tarball`)
+  }
+  if (moduleReal === undefined) throw new OperationError('install-failed', `installed package is missing at ${moduleDir}`)
+  const installed = await readJson(join(moduleReal, 'package.json'))
+  if (!installed.ok || installed.value?.name !== name || installed.value?.version !== packed.manifest.version) {
+    throw new OperationError('install-failed', 'the installed package name or version does not match the tarball')
+  }
+  return profile
 }
 
 /**
@@ -264,25 +316,33 @@ function entryLabel(repo) {
  * Facts about the managed clone and the installed package behind one entry.
  * @param {any} repo - Registry entry.
  * @param {any} settings - Installer settings.
- * @param {{ dir: string, manifest: any }} profile - Current profile.
+ * @param {Awaited<ReturnType<typeof readProfile>>} profile - Current profile.
  * @returns {Promise<any>} Enriched repository.
  */
 async function derive(repo, settings, profile) {
   const source = sourceOf(repo)
-  const installedSpec = dependencySpec(profile.manifest, repo.packageName)
-  const installed = installedSpec !== undefined
-  const tracked = trackedInstall(repo, installedSpec, profile.dir)
+  const resolution = await profilePackage(profile, repo.packageName)
+  const { spec: installedSpec, developmentLink } = resolution
+  const installed = installedSpec !== undefined || developmentLink !== undefined
+  const tracked = trackedInstall(repo, profile, resolution)
+  const failure = switchFailureFor(repo, profile)
   // An activation is this process's attempt to mount the installed rows; it
   // only counts while its fiber is alive, so a dead mount reads as a restart.
   const activation = activationState(profile.dir, repo.packageName)
+  const { switchFailures, ...publicRepo } = repo
   const base = {
-    ...repo,
+    ...publicRepo,
     source,
     dir: source === 'git'
       ? cachePath(repo.url ?? '', settings.checkoutRoot)
       : source === 'local-git' ? repo.path : undefined,
     installed,
     installedSpec,
+    developmentLink,
+    switchFailure: failure === undefined ? undefined : {
+      detail: failure.detail,
+      restartPending: failure.hostRun === HOST_RUN,
+    },
     tracked,
     batchEligible: repo.packageName !== INSTALLER_PACKAGE && tracked,
     restartPending: tracked
@@ -1089,20 +1149,31 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       return { settings: saved }
     },
 
-    async install(id, batch = false) {
+    async install(id, { batch = false, replaceDevelopmentLink } = {}) {
       if (typeof id !== 'string' || id.length === 0) throw new OperationError('invalid-request', 'id is required')
       if (busy.has(id)) throw new OperationError('busy', id)
       busy.add(id)
+      let temporaryCheckout
       try {
         const repo = store.find(id)
         if (repo === undefined) throw new OperationError('not-found', id)
         if (repo.packageName === INSTALLER_PACKAGE) throw new OperationError('operation-error', 'the installer cannot install itself')
         const source = sourceOf(repo)
-        const eligible = async () => {
-          const profile = await readProfile(ctx)
-          return trackedInstall(repo, dependencySpec(profile.manifest, repo.packageName), profile.dir)
+        const checkInstallTarget = async (profile) => {
+          requireProfileLock(profile)
+          const target = await profilePackage(profile, repo.packageName)
+          const { developmentLink } = target
+          if (batch && !trackedInstall(repo, profile, target)) {
+            return { status: 'skipped', reason: developmentLink === undefined ? undefined : 'development-link' }
+          }
+          if (!batch && developmentLink !== replaceDevelopmentLink) {
+            const detail = developmentLink ?? 'the confirmed development link is no longer present'
+            throw new OperationError('development-link-confirmation', detail)
+          }
+          return target
         }
-        if (batch && !(await eligible())) return { status: 'skipped' }
+        const initialTarget = await checkInstallTarget(await readProfile(ctx))
+        if (initialTarget.status === 'skipped') return initialTarget
         const settings = store.settings()
         if (!batch && source !== 'tgz') await requireGit(settings.gitTimeoutMs, settings)
         if (source === 'git' && repo.url === undefined) throw new OperationError('no-remote-url', 'the entry has no git URL')
@@ -1113,7 +1184,15 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         let prepared
         if (source === 'git') {
           const branch = repo.branch ?? 'main'
-          const dir = cachePath(repo.url, settings.checkoutRoot)
+          let dir = cachePath(repo.url, settings.checkoutRoot)
+          if (initialTarget.developmentLink !== undefined) {
+            const cache = await realpath(dir).catch(() => resolve(dir))
+            if (isInside(cache, initialTarget.developmentLink) || isInside(initialTarget.developmentLink, cache)) {
+              // Fetching/checking out a remote commit must not rewrite the live development tree.
+              temporaryCheckout = await mkdtemp(join(tmpdir(), 'dki-switch-'))
+              dir = join(temporaryCheckout, 'checkout')
+            }
+          }
 
           let info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
           if (!info.ok && info.reason === 'missing-path') {
@@ -1233,78 +1312,80 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           }
         }
 
-        if (batch && !(await eligible())) return { status: 'skipped' }
+        // A build may have taken minutes. Re-check the link before touching the profile.
+        const beforeInstall = await readProfile(ctx)
+        const target = await checkInstallTarget(beforeInstall)
+        if (target.status === 'skipped') return target
         const manager = ctx.get?.('pluginManager')
-        if (manager === undefined || typeof manager.installBundle !== 'function') {
+        const switching = target.developmentLink !== undefined
+        const previousFailure = switchFailureFor(repo, beforeInstall)
+        // The manager may save a package before failing to enable it, then reject
+        // another add of the same spec. Only clear a saved archive from our own attempt.
+        const retryingSavedPackage = !batch && previousFailure?.tarball !== undefined && target.spec !== undefined
+          && dependencyPath(target.spec, beforeInstall.dir) === resolve(previousFailure.tarball)
+        if (!switching && previousFailure !== undefined && target.spec !== undefined && !retryingSavedPackage) {
+          throw new OperationError('switch-dependency-changed', target.spec)
+        }
+        const needsRemoval = switching || retryingSavedPackage
+        if (typeof manager?.installBundle !== 'function' || (needsRemoval && typeof manager.removeBundle !== 'function')) {
           throw new OperationError('no-plugin-manager', 'pluginManager service is not available')
         }
-        // A replaced package is already part of the running composition; mounting
-        // a second copy would double-compose it, so only new installs are mounted.
-        const beforeInstall = await readProfile(ctx)
-        const replaced = dependencySpec(beforeInstall.manifest, repo.packageName) !== undefined
+
+        let restartReason = previousFailure?.hostRun === HOST_RUN ? previousFailure.restartReason : undefined
+        const developmentTargets = switching
+          ? [target.developmentLink, target.moduleReal].filter(Boolean)
+          : previousFailure?.developmentTargets ?? []
+        const recordFailure = async (error, tarball) => {
+          const detail = String(error instanceof OperationError ? error.detail ?? error.code : error?.message ?? error).slice(-6000)
+          await store.update(id, switchFailuresAfter(store.find(id), beforeInstall, {
+            detail, tarball, developmentTargets, restartReason, hostRun: restartReason === undefined ? undefined : HOST_RUN,
+          }))
+          return new OperationError('switch-install-failed', detail)
+        }
+        if (needsRemoval) {
+          // A manager error can follow a successful pnpm removal (e.g. reload failed).
+          // Do not install after any removal error, but report what actually remains.
+          let removal
+          let removalError
+          try {
+            removal = await removePackage(manager, repo.packageName)
+          } catch (error) {
+            removalError = error
+          }
+          let afterRemoval, remaining
+          try {
+            afterRemoval = await readProfile(ctx)
+            remaining = await profilePackage(afterRemoval, repo.packageName)
+          } catch (error) {
+            throw removalError ?? commandOrInstallFailure(error, 'uninstall-failed')
+          }
+          if (afterRemoval.lock.error || remaining.spec !== undefined
+            || remaining.resolution !== undefined || remaining.moduleReal !== undefined) {
+            throw removalError ?? new OperationError('uninstall-failed', afterRemoval.lock.error ?? 'the old dependency still resolves after removal')
+          }
+          if (removalError !== undefined) {
+            restartReason ??= 'development-link-removed'
+            throw await recordFailure(removalError)
+          }
+          if (removal.application === 'restart-required') restartReason = removal.restartReason ?? 'development-link-removed'
+        }
 
         let result
+        let profile
         try {
-          result = await manager.installBundle(`file:${packed.tarball}`, {
-            enabled: !batch, // Updating an existing package must not enable an unselected bundle.
-            expected: { name: packed.manifest.name, version: packed.manifest.version },
-          })
+          if (needsRemoval) await disposeActivation(beforeInstall.dir, repo.packageName)
+          result = await installPackage(manager, packed, batch)
+          const sourceRoot = sourceDir === undefined ? undefined : await realpath(sourceDir).catch(() => resolve(sourceDir))
+          profile = await verifyPackagedInstall(ctx, packed, [...developmentTargets, ...(sourceRoot === undefined ? [] : [sourceRoot])])
         } catch (error) {
-          throw commandOrInstallFailure(error, 'install-failed')
-        }
-        if (result === undefined || result === null || result.application === 'failed' || result.application === 'cancelled' || result.error !== undefined) {
-          const detail = result?.error?.detail
-            ?? result?.error?.code
-            ?? result?.packageResult?.output
-            ?? result?.restartReason
-            ?? 'the plugin manager rejected the installation'
-          throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', String(detail).slice(-6000))
+          if (!switching && previousFailure === undefined) throw error
+          throw await recordFailure(error, packed.tarball)
         }
 
-        const profile = await readProfile(ctx)
-        const savedSpec = dependencySpec(profile.manifest, repo.packageName)
-        if (savedSpec === undefined) throw new OperationError('install-failed', 'the profile does not list the package after installation')
-        if (dependencyPath(savedSpec, profile.dir) !== resolve(packed.tarball)) {
-          throw new OperationError('install-failed', `the profile saved ${savedSpec}, not the new tarball`)
-        }
-
-        const moduleDir = join(profile.dir, 'node_modules', repo.packageName)
-        let moduleReal
-        try {
-          const moduleInfo = await lstat(moduleDir)
-          moduleReal = await realpath(moduleDir)
-          if (!moduleInfo.isDirectory() && !moduleInfo.isSymbolicLink()) {
-            throw new OperationError('install-failed', `${moduleDir} is not a directory or symlink`)
-          }
-        } catch (error) {
-          if (error instanceof OperationError) throw error
-          throw new OperationError('install-failed', `installed package is missing at ${moduleDir}`)
-        }
-        if (sourceDir !== undefined && isInside(sourceDir, moduleReal)) {
-          throw new OperationError('install-failed', `the installed package resolves into the source checkout: ${moduleReal}`)
-        }
-        const installed = await readJson(join(moduleDir, 'package.json'))
-        if (!installed.ok || installed.value?.version !== packed.manifest.version) {
-          throw new OperationError('install-failed', 'the installed package version does not match the tarball')
-        }
-
-        if (sourceDir !== undefined) {
-          try {
-            const lock = await readFile(join(profile.dir, 'pnpm-lock.yaml'), 'utf8')
-            if (lock.includes(sourceDir) && lock.includes('link:')) {
-              throw new OperationError('install-failed', 'the lockfile still links the source checkout')
-            }
-          } catch (error) {
-            if (error instanceof OperationError) throw error
-            // A missing lockfile is not a failure; pnpm may not have written one yet.
-          }
-        }
-
-        // The plugin manager could not hot-swap the package, which is exactly the
-        // case where a restart used to be the only answer. Try to mount it here;
-        // a deferred or failed attempt keeps the restart requirement and records
-        // why, so the page never has to guess.
-        const activation = !batch && !replaced && result.application === 'restart-required'
+        // Never hot-mount over a replacement or when removal itself is pending a restart.
+        const application = restartReason === undefined ? result.application : 'restart-required'
+        const activation = !batch && target.spec === undefined && !switching && restartReason === undefined
+          && application === 'restart-required'
           ? await attemptActivation(ctx, profile.dir, repo.packageName)
           : undefined
 
@@ -1313,8 +1394,8 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           version: packed.manifest.version,
           archive: packed.archiveDir,
           tarball: packed.tarball,
-          application: result.application,
-          restartReason: result.restartReason,
+          application,
+          restartReason: restartReason ?? result.restartReason,
           ...(prepared.commit === undefined ? {} : { commit: prepared.commit }),
           ...(prepared.digest === undefined ? {} : { digest: prepared.digest }),
           ...(prepared.dirty === undefined ? {} : { dirty: prepared.dirty }),
@@ -1329,17 +1410,21 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
                   at: new Date().toISOString(),
                 },
               }),
-          ...(result.application === 'restart-required' ? { hostRun: HOST_RUN } : {}),
+          ...(application === 'restart-required' ? { hostRun: HOST_RUN } : {}),
         }
         await store.update(id, {
           lastInstall,
+          ...(previousFailure === undefined ? {} : switchFailuresAfter(store.find(id), beforeInstall)),
           lastCheck: { at: lastInstall.at, hasUpdate: false },
         })
-        if (batch) return { status: 'updated', application: result.application }
+        if (batch) return { status: 'updated', application }
 
-        const enriched = await inspect(store, store.find(id), ctx)
-        return settle(enriched, { result: installSummary(result), install: lastInstall })
+        const enriched = await derive(store.find(id), settings, profile)
+        return { repo: enriched, profile: { name: profile.name, dir: profile.dir },
+          result: installSummary({ ...result, application, restartReason: lastInstall.restartReason }), install: lastInstall,
+        }
       } finally {
+        if (temporaryCheckout !== undefined) await rm(temporaryCheckout, { recursive: true, force: true }).catch(() => {})
         busy.delete(id)
       }
     },
@@ -1356,15 +1441,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         if (manager === undefined || typeof manager.removeBundle !== 'function') {
           throw new OperationError('no-plugin-manager', 'pluginManager service is not available')
         }
-        let result
-        try {
-          result = await manager.removeBundle(repo.packageName)
-        } catch (error) {
-          throw commandOrInstallFailure(error, 'uninstall-failed')
-        }
-        if (result === undefined || result === null || result.application === 'failed' || result.application === 'cancelled' || result.error !== undefined) {
-          throw new OperationError('uninstall-failed', String(result?.error?.detail ?? result?.error?.code ?? 'the plugin manager rejected the removal'))
-        }
+        const result = await removePackage(manager, repo.packageName, false)
         await store.update(id, { lastInstall: undefined })
         const profile = await readProfile(ctx)
         await disposeActivation(profile.dir, repo.packageName)
@@ -1431,27 +1508,35 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     register: mutation(register),
     remove: mutation(operations.remove),
     settings: mutation(operations.settings),
-    install: mutation((id) => operations.install(id)),
+    install: mutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
     uninstall: mutation(operations.uninstall),
     updateAll: exclusiveMutation(async () => {
       const profile = await readProfile(ctx)
+      requireProfileLock(profile)
       const result = { updated: [], failed: [], skipped: [], current: 0 }
+      const skip = (packageName, reason) => {
+        result.skipped.push(packageName)
+        if (reason === 'development-link') (result.skippedDevelopmentLinks ??= []).push(packageName)
+      }
       const candidates = []
       for (const repo of store.repos()) {
-        const spec = dependencySpec(profile.manifest, repo.packageName)
-        if (repo.packageName === INSTALLER_PACKAGE || spec === undefined) continue
-        if (trackedInstall(repo, spec, profile.dir)) candidates.push(repo)
-        else result.skipped.push(repo.packageName)
+        if (repo.packageName === INSTALLER_PACKAGE) continue
+        const target = await profilePackage(profile, repo.packageName)
+        if (target.developmentLink !== undefined) skip(repo.packageName, 'development-link')
+        else if (target.spec !== undefined) {
+          if (trackedInstall(repo, profile, target)) candidates.push(repo)
+          else skip(repo.packageName)
+        }
       }
       if (candidates.some((repo) => sourceOf(repo) !== 'tgz')) await requireGit(store.settings().gitTimeoutMs, store.settings())
       for (const repo of candidates) {
         const { id, packageName } = repo
         const source = sourceOf(repo)
         try {
-          const { status, application } = await operations.install(id, true)
+          const { status, application, reason } = await operations.install(id, { batch: true })
           if (status === 'current') result.current += 1
           else if (status === 'updated') result.updated.push({ packageName, source, application })
-          else result.skipped.push(packageName)
+          else skip(packageName, reason)
         } catch (error) {
           const reason = error instanceof OperationError ? error.code : 'operation-error'
           const detail = error instanceof OperationError ? error.detail : String(error)
@@ -1472,6 +1557,42 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
 function commandOrInstallFailure(error, fallback) {
   const detail = String(error instanceof Error ? error.message : error).slice(-6000)
   return new OperationError(isCertificateFailure(error) ? CERTIFICATE_REASON : fallback, detail)
+}
+
+function rejectedByManager(result) {
+  return result == null || result.application === 'failed' || result.application === 'cancelled' || result.error !== undefined
+}
+
+async function removePackage(manager, name, switching = true) {
+  let result
+  try {
+    result = await manager.removeBundle(name)
+  } catch (error) {
+    throw commandOrInstallFailure(error, 'uninstall-failed')
+  }
+  if (rejectedByManager(result)) {
+    const reason = switching && result?.error?.code === 'stop-profile' ? 'switch-stop-profile' : 'uninstall-failed'
+    throw new OperationError(reason, String(result?.error?.detail ?? result?.error?.code ?? 'the plugin manager rejected the removal'))
+  }
+  return result
+}
+
+async function installPackage(manager, packed, batch) {
+  let result
+  try {
+    result = await manager.installBundle(`file:${packed.tarball}`, {
+      enabled: !batch, // Updating an existing package must not enable an unselected bundle.
+      expected: { name: packed.manifest.name, version: packed.manifest.version },
+    })
+  } catch (error) {
+    throw commandOrInstallFailure(error, 'install-failed')
+  }
+  if (rejectedByManager(result)) {
+    const detail = result?.error?.detail ?? result?.error?.code ?? result?.packageResult?.output
+      ?? result?.restartReason ?? 'the plugin manager rejected the installation'
+    throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', String(detail).slice(-6000))
+  }
+  return result
 }
 
 /** Prefer HTTPS in scan suggestions only; never rewrite a checkout or a manually supplied remote. */

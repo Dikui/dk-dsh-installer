@@ -13,6 +13,7 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   const requests = []
   let pageSettings = { autoCheckMinutes, ...settings }
   let installer = { version: '1.2.3', status: 'unchecked' }
+  let listFailure
   let render
   let now = 100_000
   let tick
@@ -24,7 +25,10 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
   const fetch = async (url, options) => {
     const route = url.split('/').pop()
-    if (route === 'list') return Response.json({ ok: true, installer, repos, settings: pageSettings })
+    if (route === 'list') {
+      if (listFailure) return Response.json({ ok: false, detail: listFailure }, { status: 500 })
+      return Response.json({ ok: true, installer, repos, settings: pageSettings })
+    }
     const { promise, resolve } = Promise.withResolvers()
     const requestBody = JSON.parse(options.body)
     requests.push({ route, body: requestBody, respond(body, status = 200) {
@@ -45,7 +49,12 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   t.after(() => act(() => view.unmount()))
   const button = (label) => view.root.findAllByType('button').find((node) => text(node) === label)
   const headerText = () => text(view.root.findByType('header'))
-  return { view, button, headerText, requests, elapse: (ms) => { now += ms; tick() } }
+  return {
+    view, button, headerText, requests,
+    setRepos: (next) => { repos = next },
+    failList: (detail) => { listFailure = detail },
+    elapse: (ms) => { now += ms; tick() },
+  }
 }
 
 function text(node) {
@@ -53,6 +62,140 @@ function text(node) {
   if (node.props?.['aria-hidden'] === 'true') return ''
   return node.children.map(text).filter(Boolean).join(' ')
 }
+
+// Small regression: switching a profile development link requires consent to replace that exact link.
+test('switching to a packaged install confirms the current development link before installing', async (t) => {
+  const developmentLink = '/worktrees/demo plugin'
+  const { view, button, requests } = await renderPanel(t, {
+    repos: [{
+      id: 'demo', packageName: 'demo-plugin', path: '/archives/demo.tgz', source: 'tgz',
+      installed: true, batchEligible: false, developmentLink,
+    }],
+  })
+  assert.ok(text(view.root.findByType('article')).includes(developmentLink))
+  await act(async () => button('Switch to packaged install').props.onClick())
+  const dialog = () => view.root.findByProps({ role: 'dialog' })
+  assert.match(text(dialog()), /demo-plugin/)
+  assert.ok(text(dialog()).includes(developmentLink))
+  assert.match(text(dialog()), /does not delete the source directory/)
+  assert.equal(dialog().type, 'dialog')
+  assert.equal(dialog().props['aria-labelledby'], dialog().findByType('h2').props.id)
+  assert.equal(dialog().props['aria-describedby'], dialog().findByType('p').props.id)
+  assert.equal(requests.length, 0)
+  await act(async () => button('Cancel').props.onClick())
+  assert.equal(requests.length, 0)
+
+  await act(async () => button('Switch to packaged install').props.onClick())
+  let prevented = false
+  await act(async () => dialog().props.onCancel({ preventDefault: () => { prevented = true } }))
+  assert.equal(prevented, true)
+  assert.equal(requests.length, 0)
+  assert.equal(view.root.findAllByType('dialog').length, 0)
+
+  await act(async () => button('Switch to packaged install').props.onClick())
+  await act(async () => dialog().findAllByType('button').find((node) => text(node) === 'Switch to packaged install').props.onClick())
+  assert.equal(requests[0].route, 'install')
+  assert.deepEqual(requests[0].body, { id: 'demo', replaceDevelopmentLink: developmentLink })
+  await act(async () => requests[0].respond({ ok: true, result: { application: 'restart-required' } }))
+  assert.match(text(view.root.findByProps({ role: 'status' })), /Quit and reopen DeepSeek Harness to apply the change/)
+})
+
+test('a successful switch keeps its verified card and restart guidance if list refresh fails', async (t) => {
+  const linked = { id: 'demo', packageName: 'demo-plugin', installed: true, developmentLink: '/worktrees/demo' }
+  const { view, button, requests, failList } = await renderPanel(t, { repos: [linked] })
+  await act(async () => button('Switch to packaged install').props.onClick())
+  const dialog = view.root.findByProps({ role: 'dialog' })
+  await act(async () => dialog.findAllByType('button').find((node) => text(node) === 'Switch to packaged install').props.onClick())
+  failList('List API unavailable')
+  await act(async () => requests[0].respond({ ok: true,
+    repo: { id: 'demo', packageName: 'demo-plugin', installed: true, restartPending: true },
+    result: { application: 'restart-required' },
+  }))
+  assert.equal(button('Switch to packaged install'), undefined)
+  const notice = text(view.root.findByProps({ role: 'status' }))
+  assert.match(notice, /Quit and reopen DeepSeek Harness to apply the change/)
+  assert.match(notice, /Could not refresh the repository list/)
+})
+
+// Small regression: removing a link without verifying its replacement is not an installed success.
+test('a partial development-link switch shows an unverified package entry and retries installation', async (t) => {
+  const linked = { id: 'demo', packageName: 'demo-plugin', installed: true, developmentLink: '/worktrees/demo' }
+  const { view, button, requests, setRepos } = await renderPanel(t, { repos: [linked] })
+  await act(async () => button('Switch to packaged install').props.onClick())
+  const dialog = view.root.findByProps({ role: 'dialog' })
+  await act(async () => dialog.findAllByType('button').find((node) => text(node) === 'Switch to packaged install').props.onClick())
+  setRepos([{
+    id: 'demo', packageName: 'demo-plugin', installed: true, tracked: false, batchEligible: false,
+    status: 'current', flags: { hasUpdate: true },
+    lastInstall: { version: '0.9.0', application: 'restart-required', restartReason: 'Old restart message' },
+    switchFailure: { detail: 'Plugin manager did not verify the package', restartPending: true },
+  }])
+  await act(async () => requests[0].respond({
+    ok: false, reason: 'switch-install-failed', detail: 'Plugin manager did not verify the package',
+  }, 500))
+  const cardText = text(view.root.findByType('article'))
+  assert.match(cardText, /development link was removed/i)
+  assert.match(cardText, /package entry exists in this profile.*could not be verified/)
+  assert.match(cardText, /Retry may replace the incomplete package/)
+  assert.match(cardText, /If Retry fails, uninstall the incomplete package under Details and actions/)
+  assert.match(cardText, /Plugin manager did not verify the package/)
+  assert.match(cardText, /Quit and reopen DeepSeek Harness.*removal/)
+  assert.doesNotMatch(cardText, /No update found|Remote update|No reinstall needed|Old restart message/)
+  assert.doesNotMatch(text(view.root), /Package installed\./)
+  assert.equal(button('Retry').props.disabled, false)
+  await act(async () => button('Retry').props.onClick())
+  assert.equal(view.root.findAllByProps({ role: 'dialog' }).length, 0)
+  assert.equal(requests[1].route, 'install')
+  assert.deepEqual(requests[1].body, { id: 'demo' })
+  setRepos([{ id: 'demo', packageName: 'demo-plugin', installed: true, status: 'current' }])
+  await act(async () => requests[1].respond({ ok: true, result: { application: 'applied' } }))
+  assert.equal(button('Retry'), undefined)
+  assert.match(text(view.root), /Package installed\./)
+})
+
+// Small regression: a failed refresh cannot mask the reason the switch was blocked.
+test('profile resolution errors stay visible when reloading after a switch fails', async (t) => {
+  const { view, button, requests, failList } = await renderPanel(t, { locale: 'zh', repos: [
+    { id: 'demo', packageName: 'demo-plugin', installed: true, developmentLink: '/worktrees/demo' },
+  ] })
+  assert.match(text(view.root.findByType('article')), /当前使用开发链接:.*\/worktrees\/demo/)
+  await act(async () => button('切换为打包安装').props.onClick())
+  const dialog = view.root.findByProps({ role: 'dialog' })
+  await act(async () => dialog.findAllByType('button').find((node) => text(node) === '切换为打包安装').props.onClick())
+  failList('List API unavailable')
+  await act(async () => requests[0].respond({ ok: false, reason: 'profile-resolution', detail: 'Invalid lockfile' }, 500))
+  const notice = text(view.root.findByProps({ role: 'status' }))
+  assert.match(notice, /无法读取当前配置的锁文件/)
+  assert.match(notice, /Invalid lockfile/)
+  assert.match(notice, /无法刷新仓库列表/)
+  assert.doesNotMatch(notice, /List API unavailable/)
+})
+
+// Small regression: Update all explains which skipped entries are protected development links.
+test('batch results separate skipped development links from other skipped repositories', async (t) => {
+  const { view, button, requests } = await renderPanel(t, { repos: [
+    { id: 'linked', packageName: 'linked-plugin', installed: true, batchEligible: false, developmentLink: '/worktrees/linked' },
+    { id: 'tracked', packageName: 'tracked-plugin', installed: true, batchEligible: true },
+    { id: 'other', packageName: 'other-plugin', installed: true, batchEligible: false },
+  ] })
+  await act(async () => button('Update all').props.onClick())
+  await act(async () => requests[0].respond({
+    ok: true, updated: [], current: 1, failed: [], skipped: ['linked-plugin', 'other-plugin'], skippedDevelopmentLinks: ['linked-plugin'],
+  }))
+  const result = text(view.root.findByProps({ role: 'status' }))
+  assert.match(result, /Skipped \(development links\): linked-plugin/)
+  assert.match(result, /Skipped: other-plugin/)
+  assert.doesNotMatch(result, /linked-plugin, other-plugin/)
+})
+
+// Small regression: the protection is explained without a batch request when only links are listed.
+test('a development-link card explains why it is excluded from Update all', async (t) => {
+  const { view, button } = await renderPanel(t, { repos: [
+    { id: 'demo', packageName: 'demo-plugin', installed: true, batchEligible: false, developmentLink: '/worktrees/demo' },
+  ] })
+  assert.equal(button('Update all').props.disabled, true)
+  assert.match(text(view.root.findByType('article')), /Update all skips development links/)
+})
 
 // Small spec: the header offers only a checked newer version and triggers a separate explicit update.
 test('the empty Dev plugins page can check and explicitly update the Installer', async (t) => {

@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { openStore } from '../src/store.js'
 import { createOperations } from '../src/operations.js'
 import { apply, ROUTE_BASE } from '../index.js'
@@ -149,8 +149,276 @@ async function bundleFixture(t, patch = './cordis.patch.yml', files) {
     defaultBuildCommand: '',
   })
 
-  return { operations, calls, repo, archive, clones, base, profile, manager }
+  return { operations, calls, repo, archive, clones, base, profile, manager, store }
 }
+
+// Reproduce pnpm 11.28.5's split state: the declaration is a tarball, but the
+// root importer and the on-disk module still point at the development tree.
+async function linkDevelopment({ profile, repo }, spec, name = 'demo-plugin') {
+  const moduleDir = join(profile, 'node_modules', name)
+  await mkdir(join(moduleDir, '..'), { recursive: true })
+  await rm(moduleDir, { recursive: true, force: true })
+  await symlink(repo, moduleDir, 'junction')
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: { [name]: spec } }))
+  await writeFile(join(profile, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      '${name}':\n        specifier: '${spec}'\n        version: link:${relative(profile, repo)}\n`)
+}
+
+// Medium regression: a same-version checkout is not a verified tarball installation.
+test('a file declaration with a linked resolution requires explicit confirmation', async (t) => {
+  const fixture = await bundleFixture(t)
+  const { operations, calls, repo, profile } = fixture
+  const { repo: registered } = await operations.register({ url: repo })
+  const { install } = await operations.install(registered.id)
+  await linkDevelopment(fixture, `file:${install.tarball}`)
+
+  const [linked] = (await operations.list()).repos
+  assert.equal(linked.developmentLink, await realpath(repo))
+  assert.equal(linked.installedVersion, undefined)
+  assert.equal(linked.batchEligible, false)
+  await assert.rejects(operations.install(registered.id), { code: 'development-link-confirmation' })
+  await assert.rejects(operations.install(registered.id, '/stale/target'), { code: 'development-link-confirmation' })
+  await advanceBundle(repo)
+  const batch = await operations.updateAll()
+  assert.deepEqual(batch.skippedDevelopmentLinks, ['demo-plugin'])
+  assert.deepEqual(batch.updated, [])
+  assert.equal(calls.length, 1, 'listing, an unconfirmed install, and the batch must not touch the profile')
+  assert.equal(await realpath(join(profile, 'node_modules/demo-plugin')), await realpath(repo))
+})
+
+async function registeredLink(t) {
+  const fixture = await bundleFixture(t)
+  const { operations, repo } = fixture
+  const { repo: registered } = await operations.register({ url: repo })
+  await linkDevelopment(fixture, `link:${relative(fixture.profile, repo)}`)
+  return { ...fixture, id: registered.id, target: await realpath(repo) }
+}
+
+async function removeFixtureLock(fixture, ...args) {
+  const result = await fixture.removeBundle(...args)
+  await rm(join(fixture.profile, 'pnpm-lock.yaml'))
+  return result
+}
+
+test('a confirmed switch removes the linked dependency and verifies the packaged resolution at the same version', async (t) => {
+  const fixture = await registeredLink(t)
+  const { operations, manager, id, profile, repo, target, calls } = fixture
+  const { removeBundle, installBundle } = manager
+  const devManifest = await readFile(join(repo, 'package.json'), 'utf8')
+  manager.removeBundle = async (...args) => ({
+    ...await removeFixtureLock({ profile, removeBundle }, ...args), application: 'restart-required', restartReason: 'no-hmr',
+  })
+  manager.installBundle = async (spec, options) => {
+    const result = await installBundle(spec, options)
+    const moduleDir = join(profile, 'node_modules/demo-plugin')
+    const installed = await readFile(join(moduleDir, 'package.json'), 'utf8')
+    const virtualStore = join(profile, 'node_modules/.pnpm/demo-plugin@file+archive/node_modules/demo-plugin')
+    await rm(moduleDir, { recursive: true })
+    await mkdir(virtualStore, { recursive: true })
+    await writeFile(join(virtualStore, 'package.json'), installed)
+    await symlink(virtualStore, moduleDir, 'junction')
+    // Side importer and another root dependency both use link:; neither is our plugin.
+    await writeFile(join(profile, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      demo-plugin:\n        specifier: '${spec}'\n        version: 'file:${relative(profile, spec.slice(5))}'\n      other:\n        specifier: link:../../../repo\n        version: link:../../../repo\n  nested:\n    dependencies:\n      demo-plugin:\n        specifier: link:../../../repo\n        version: link:../../../repo\n`)
+    return result
+  }
+
+  const switched = await operations.install(id, target)
+  assert.deepEqual(calls.map((call) => call.operation), ['remove', 'install'])
+  assert.equal(await readFile(join(repo, 'package.json'), 'utf8'), devManifest)
+  assert.equal(switched.install.version, '0.0.1')
+  assert.equal(switched.result.application, 'restart-required')
+  assert.equal(switched.repo.restartPending, true)
+  const [current] = (await operations.list()).repos
+  assert.equal((await lstat(join(profile, 'node_modules/demo-plugin'))).isSymbolicLink(), true)
+  assert.equal(current.developmentLink, undefined, 'a symlink into the package store is normal')
+  assert.equal(current.batchEligible, true)
+  assert.equal(current.lastInstall.tarball, calls[1].spec.slice(5))
+})
+
+test('switching from a live cache checkout preserves its development files', async (t) => {
+  const fixture = await bundleFixture(t)
+  const { operations, manager, repo, clones, profile } = fixture
+  const { repo: registered } = await operations.register({ url: repo })
+  const cache = join(clones, 'repo')
+  const before = git(cache, 'rev-parse', 'HEAD')
+  await writeFile(join(cache, 'index.js'), '// unsaved development work\n')
+  await linkDevelopment({ profile, repo: cache }, `link:${relative(profile, cache)}`)
+  const remoteCommit = await advanceBundle(repo)
+  const { removeBundle } = manager
+  manager.removeBundle = (...args) => removeFixtureLock({ profile, removeBundle }, ...args)
+  const result = await operations.install(registered.id, await realpath(cache))
+  assert.equal(result.install.commit, remoteCommit)
+  assert.equal(git(cache, 'rev-parse', 'HEAD'), before)
+  assert.equal(await readFile(join(cache, 'index.js'), 'utf8'), '// unsaved development work\n')
+})
+
+test('an on-disk redirect to a local build is a development link even without a lock link', async (t) => {
+  const fixture = await bundleFixture(t)
+  const { operations, calls, repo, base, profile } = fixture
+  const { repo: registered } = await operations.register({ url: repo })
+  const { install } = await operations.install(registered.id)
+  const build = join(base, 'exported-build')
+  await mkdir(build)
+  await writeFile(join(build, 'package.json'), await readFile(join(repo, 'package.json')))
+  await linkDevelopment({ profile, repo: build }, `file:${install.tarball}`)
+  await writeFile(join(profile, 'pnpm-lock.yaml'), `importers:\n  .:\n    dependencies:\n      demo-plugin:\n        version: 'file:${relative(profile, install.tarball)}'\n`)
+  assert.equal((await operations.list()).repos[0].developmentLink, await realpath(build))
+  await assert.rejects(operations.install(registered.id), { code: 'development-link-confirmation' })
+  assert.deepEqual(calls.map((call) => call.operation), ['install'])
+})
+
+test('a failed removal or tarball validation never reaches package installation', async (t) => {
+  const { operations, manager, id, target, calls, profile } = await registeredLink(t)
+  const original = manager.removeBundle
+  manager.removeBundle = async () => ({ application: 'failed', error: { code: 'stop-profile' } })
+  await assert.rejects(operations.install(id, target), { code: 'switch-stop-profile' })
+  assert.deepEqual(calls, [])
+  manager.removeBundle = async () => ({ application: 'failed', error: { code: 'bundle-in-use' } })
+  await assert.rejects(operations.install(id, target), { code: 'uninstall-failed', detail: 'bundle-in-use' })
+  manager.removeBundle = async () => ({ application: 'applied' })
+  await assert.rejects(operations.install(id, target), { code: 'uninstall-failed' })
+  assert.equal(await realpath(join(profile, 'node_modules/demo-plugin')), target)
+  assert.deepEqual(calls, [])
+  manager.removeBundle = original
+  await writeFile(join(profile, 'pnpm-lock.yaml'), 'importers: [')
+  await assert.rejects(operations.install(id, target), { code: 'profile-resolution' })
+  assert.deepEqual(calls, [])
+})
+
+test('a missing bundle patch is rejected before the linked package is removed', async (t) => {
+  const fixture = await bundleFixture(t, './modules/extra/cordis.patch.yml', ['index.js'])
+  const { operations, calls, repo } = fixture
+  const { repo: registered } = await operations.register({ url: repo })
+  await linkDevelopment(fixture, `link:${relative(fixture.profile, repo)}`)
+  await assert.rejects(operations.install(registered.id, await realpath(repo)), { code: 'not-bundle' })
+  assert.deepEqual(calls, [])
+})
+
+test('a failed installation after removal persists a truthful card and can be retried without removing again', async (t) => {
+  const { operations, manager, store, id, target, calls, profile, base } = await registeredLink(t)
+  const { removeBundle, installBundle } = manager
+  manager.removeBundle = async (...args) => ({
+    ...await removeFixtureLock({ profile, removeBundle }, ...args), application: 'restart-required', restartReason: 'no-hmr',
+  })
+  manager.installBundle = async (spec) => {
+    calls.push({ operation: 'install', spec })
+    return { application: 'failed', error: { detail: 'installation did not finish' } }
+  }
+  await assert.rejects(operations.install(id, target), { code: 'switch-install-failed', detail: 'installation did not finish' })
+  assert.equal(store.find(id).lastInstall, undefined)
+  const reopened = await openStore({})
+  t.after(() => reopened.close())
+  const resumed = createOperations({ get: (name) => name === 'pluginManager' ? manager : undefined }, reopened)
+  const [failed] = (await resumed.list()).repos
+  assert.equal(failed.installed, false)
+  assert.equal(failed.batchEligible, false)
+  assert.equal(failed.developmentLink, undefined)
+  assert.deepEqual(failed.switchFailure, { detail: 'installation did not finish', restartPending: true })
+  const otherProfile = join(base, 'other-profile')
+  await mkdir(otherProfile)
+  await writeFile(join(otherProfile, 'package.json'), '{}')
+  const other = createOperations({ get: (name) => name === 'profileContext' ? { dir: otherProfile } : undefined }, reopened)
+  assert.equal((await other.list()).repos[0].switchFailure, undefined)
+
+  manager.installBundle = installBundle
+  const result = await resumed.install(id)
+  assert.deepEqual(calls.map((call) => call.operation), ['remove', 'install', 'install'])
+  assert.equal(result.repo.switchFailure, undefined)
+  assert.equal(result.repo.restartPending, true)
+})
+
+test('a removal error after the dependency disappeared stops the switch and leaves a retry', async (t) => {
+  const { operations, manager, id, target, calls, profile } = await registeredLink(t)
+  const { removeBundle } = manager
+  manager.removeBundle = async (...args) => {
+    await removeFixtureLock({ profile, removeBundle }, ...args)
+    return { application: 'failed', error: { detail: 'profile reload failed' } }
+  }
+  await assert.rejects(operations.install(id, target), { code: 'switch-install-failed', detail: 'profile reload failed' })
+  assert.deepEqual(calls.map((call) => call.operation), ['remove'])
+  const [failed] = (await operations.list()).repos
+  assert.equal(failed.installed, false)
+  assert.deepEqual(failed.switchFailure, { detail: 'profile reload failed', restartPending: true })
+  await operations.install(id)
+  assert.deepEqual(calls.map((call) => call.operation), ['remove', 'install'])
+})
+
+test('retry removes its own incomplete archive before re-adding the same tarball', async (t) => {
+  const fixture = await bundleFixture(t)
+  const { operations, manager, calls, profile } = fixture
+  const { repo: gitSource } = await operations.register({ url: fixture.repo })
+  const { install } = await operations.install(gitSource.id)
+  await operations.remove(gitSource.id)
+  // Register a fixed tarball so retry would otherwise pass the exact same spec.
+  const { repo } = await operations.register({ path: install.tarball })
+  const target = await realpath(fixture.repo)
+  await linkDevelopment(fixture, `link:${relative(profile, target)}`)
+  const { installBundle, removeBundle } = manager
+  manager.removeBundle = async (...args) => {
+    const result = await removeBundle(...args)
+    await rm(join(profile, 'pnpm-lock.yaml'), { force: true })
+    return result
+  }
+  manager.installBundle = async (spec, options) => {
+    await installBundle(spec, options)
+    return { application: 'failed', error: { detail: 'temporary enable failure' } }
+  }
+  await assert.rejects(operations.install(repo.id, target), { code: 'switch-install-failed' })
+  const [failed] = (await operations.list()).repos
+  assert.equal(failed.installed, true)
+  assert.equal(failed.tracked, false)
+  const manifestPath = join(profile, 'package.json')
+  const incompleteManifest = await readFile(manifestPath, 'utf8')
+  await writeFile(manifestPath, JSON.stringify({ dependencies: { 'demo-plugin': 'file:../another.tgz' } }))
+  const beforeStaleRetry = calls.length
+  await assert.rejects(operations.install(repo.id), { code: 'switch-dependency-changed' })
+  assert.equal(calls.length, beforeStaleRetry, 'retry must not replace a package changed outside the installer')
+  await writeFile(manifestPath, incompleteManifest)
+  manager.installBundle = async (spec, options) => {
+    const before = JSON.parse(await readFile(join(profile, 'package.json'), 'utf8'))
+    assert.equal(before.dependencies['demo-plugin'], undefined, 'manager refuses to re-add the same saved archive')
+    return installBundle(spec, options)
+  }
+  const start = calls.length
+  const result = await operations.install(repo.id)
+  assert.deepEqual(calls.slice(start).map((call) => call.operation), ['remove', 'install'])
+  assert.equal(result.repo.switchFailure, undefined)
+  assert.equal(result.install.tarball, await realpath(install.tarball))
+})
+
+test('a manager success cannot leave the switched package pointing at the same-version checkout', async (t) => {
+  const { operations, manager, id, target, profile, repo } = await registeredLink(t)
+  const { removeBundle, installBundle } = manager
+  manager.removeBundle = (...args) => removeFixtureLock({ profile, removeBundle }, ...args)
+  manager.installBundle = async (spec, options) => {
+    const result = await installBundle(spec, options)
+    await linkDevelopment({ profile, repo }, spec)
+    await writeFile(join(profile, 'pnpm-lock.yaml'), `importers:\n  .:\n    dependencies:\n      demo-plugin:\n        version: '${spec}'\n`)
+    return result
+  }
+  await assert.rejects(operations.install(id, target), { code: 'switch-install-failed' })
+  const [failed] = (await operations.list()).repos
+  assert.equal(failed.developmentLink, target)
+  assert.equal(failed.lastInstall, undefined)
+  assert.equal(failed.batchEligible, false)
+  assert.match(failed.switchFailure.detail, /still resolves to a development checkout/)
+})
+
+test('a successful manager response does not record an unverified same-version installation', async (t) => {
+  const { operations, manager, store, id, target, profile } = await registeredLink(t)
+  const { removeBundle, installBundle } = manager
+  manager.removeBundle = (...args) => removeFixtureLock({ profile, removeBundle }, ...args)
+  manager.installBundle = async (spec, options) => {
+    const result = await installBundle(spec, options)
+    await writeFile(join(profile, 'node_modules/demo-plugin/package.json'), '{"name":"wrong-plugin","version":"0.0.1"}')
+    return result
+  }
+  await assert.rejects(operations.install(id, target), { code: 'switch-install-failed' })
+  assert.equal(store.find(id).lastInstall, undefined)
+  const [failed] = (await operations.list()).repos
+  assert.equal(failed.installed, true, 'the package remains declared but not verified')
+  assert.equal(failed.tracked, false)
+  assert.match(failed.switchFailure.detail, /name or version/)
+})
 
 // Medium spec: one-click update compares fresh remote commits, not package versions or cached checks.
 test('batch update only installs registered, tracked plugins whose remote commit changed', async (t) => {

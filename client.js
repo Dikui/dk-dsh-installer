@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } = React
 
     const NS = 'dk-dsh-installer'
     const ID = 'dk-dsh-installer'
@@ -44,6 +44,8 @@ window.__ModuleLoader__.load({
         batchCurrent: 'No update',
         batchFailed: 'Failed',
         batchSkipped: 'Skipped',
+        batchSkippedDevelopmentLinks: 'Skipped (development links)',
+        batchDevelopmentLink: 'Update all skips development links.',
         addRepo: 'Register a repository',
         addRepoTitle: 'Register a plugin repository',
         urlLabel: 'Git URL or local path',
@@ -112,6 +114,19 @@ window.__ModuleLoader__.load({
         commit: 'Commit',
         install: 'Install',
         installing: 'Installing…',
+        developmentLink: 'Current development link',
+        switchInstall: 'Switch to packaged install',
+        switchInstallTitle: 'Replace this development link?',
+        switchInstallBody: 'This removes the development link from this profile and installs a package from the registered source. It does not delete the source directory. You may need to quit and reopen DeepSeek Harness.',
+        switchInstallUnverified: 'A package entry exists in this profile, but the installation could not be verified. Retry may replace the incomplete package. If Retry fails, uninstall the incomplete package under Details and actions, then try installing again.',
+        switchRemovalRestart: 'Quit and reopen DeepSeek Harness to apply the development link removal.',
+        switchRemovalFailed: 'The development link could not be removed. The packaged install was not attempted.',
+        installRefreshFailed: 'Could not refresh the repository list. Refresh it before retrying.',
+        reasonDevelopmentLinkConfirmation: 'The development link changed or was not confirmed. Review the repository card before retrying.',
+        reasonProfileResolution: 'Could not read the current profile’s lockfile. Fix the lockfile before retrying.',
+        reasonSwitchInstallFailed: 'The development link was removed, but the packaged install could not be confirmed.',
+        reasonSwitchDependencyChanged: 'The profile now lists a different package source. Retry did not replace it. Review the current package in DeepSeek Harness › Plugins.',
+        reasonSwitchStopProfile: 'The packaged install was not attempted because the linked plugin is still running. Disable it for this profile in DeepSeek Harness › Plugins, quit and reopen DeepSeek Harness, then retry the switch.',
         uninstall: 'Uninstall',
         uninstalling: 'Uninstalling…',
         remove: 'Remove from list',
@@ -238,6 +253,8 @@ window.__ModuleLoader__.load({
         batchCurrent: '无更新',
         batchFailed: '失败',
         batchSkipped: '已跳过',
+        batchSkippedDevelopmentLinks: '已跳过（开发链接）',
+        batchDevelopmentLink: '一键更新会跳过开发链接。',
         addRepo: '登记仓库',
         addRepoTitle: '登记插件仓库',
         urlLabel: 'Git 地址或本地路径',
@@ -306,6 +323,19 @@ window.__ModuleLoader__.load({
         commit: '提交',
         install: '安装',
         installing: '安装中…',
+        developmentLink: '当前使用开发链接',
+        switchInstall: '切换为打包安装',
+        switchInstallTitle: '替换此开发链接？',
+        switchInstallBody: '这会移除当前配置中的开发链接，并从已登记的来源安装软件包。源目录不会被删除。你可能需要完全退出并重新打开 DeepSeek Harness。',
+        switchInstallUnverified: '当前配置中有软件包条目，但无法验证安装结果。重试可能会替换这个未完成安装的软件包。如果重试失败，请在「详情与管理」中卸载该软件包，再尝试安装。',
+        switchRemovalRestart: '请完全退出并重新打开 DeepSeek Harness，让开发链接的移除生效。',
+        switchRemovalFailed: '无法移除开发链接，未尝试安装软件包。',
+        installRefreshFailed: '无法刷新仓库列表。请先手动刷新，再重试。',
+        reasonDevelopmentLinkConfirmation: '开发链接已变化或尚未确认。重试前请查看仓库卡片。',
+        reasonProfileResolution: '无法读取当前配置的锁文件。请修复锁文件后重试。',
+        reasonSwitchInstallFailed: '开发链接已移除，但无法确认软件包是否安装成功。',
+        reasonSwitchDependencyChanged: '当前配置的软件包来源已改变，重试没有覆盖它。请在 DeepSeek Harness › 插件中检查当前软件包。',
+        reasonSwitchStopProfile: '链接的插件仍在运行，未尝试安装软件包。请在 DeepSeek Harness 的「插件」中为当前配置停用该插件，完全退出并重新打开 DeepSeek Harness，然后重试切换。',
         uninstall: '卸载',
         uninstalling: '卸载中…',
         remove: '移出列表',
@@ -478,11 +508,11 @@ window.__ModuleLoader__.load({
       .dki-suggestion-main { min-width: 0; }
       .dki-suggestion-title { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
       .dki-suggestion-sub { margin-top: 3px; font-size: 12px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-      .dki-overlay { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.36); padding: 20px; }
-      .dki-dialog { width: min(460px, 100%); border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-base); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.28); padding: 20px; }
+      .dki-dialog { box-sizing: border-box; width: min(460px, calc(100% - 40px)); border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.28); padding: 20px; }
+      .dki-dialog::backdrop { background: rgba(0, 0, 0, 0.36); }
       .dki-dialog h2 { margin: 0 0 8px; font-size: 16px; }
-      .dki-dialog p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; }
-      .dki-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+      .dki-dialog p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .dki-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
       .dki-muted { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
       @media (max-width: 860px) {
         .dki-header { grid-template-columns: minmax(0, 1fr); }
@@ -609,7 +639,9 @@ window.__ModuleLoader__.load({
       if (running) return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, tr('batchRunning'))
       if (result === null) return null
       if (result.error) return h('div', { role: 'status', className: 'dki-notice dki-notice-error' }, result.error)
-      const { updated, failed, current, skipped } = result
+      const { updated, failed, current, skipped, skippedDevelopmentLinks = [] } = result
+      const developmentLinkSkips = new Set(skippedDevelopmentLinks)
+      const otherSkips = skipped.filter((name) => !developmentLinkSkips.has(name))
       const restartCount = updated.filter((item) => item.application === 'restart-required').length
       const counts = [
         ['batchUpdated', updated.length], ['batchCurrent', current], ['batchFailed', failed.length],
@@ -637,7 +669,17 @@ window.__ModuleLoader__.load({
           return h('div', { key: packageName },
             `${label}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)
         }),
-        skipped.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${skipped.join(', ')}`) : null)
+        skippedDevelopmentLinks.length > 0
+          ? h('div', null, `${tr('batchSkippedDevelopmentLinks')}: ${skippedDevelopmentLinks.join(', ')}`) : null,
+        otherSkips.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${otherSkips.join(', ')}`) : null)
+    }
+
+    function developmentLinkOf(repo) {
+      return typeof repo.developmentLink === 'string' && repo.developmentLink.length > 0 ? repo.developmentLink : undefined
+    }
+
+    function switchFailureOf(repo) {
+      return developmentLinkOf(repo) === undefined ? repo.switchFailure : undefined
     }
 
     function RepoCard({
@@ -654,23 +696,27 @@ window.__ModuleLoader__.load({
       const source = repo.source === 'local-git' || repo.source === 'tgz' ? repo.source : 'git'
       const sourceKey = source === 'local-git' ? 'sourceLocalGit' : source === 'tgz' ? 'sourceTgz' : 'sourceGit'
       const method = UPDATE_METHODS[source] ?? UPDATE_METHODS.git
+      const developmentLink = developmentLinkOf(repo)
+      const switchFailure = switchFailureOf(repo)
       const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
-      const meta = STATUS_META[status] ?? STATUS_META.error
+      const meta = switchFailure ? STATUS_META.error : STATUS_META[status] ?? STATUS_META.error
       // The update label names the method: remote commit, local HEAD or archive digest.
-      const statusKey = status === 'update-available' ? AHEAD_STATUS[source] : meta.key
+      const statusKey = !switchFailure && status === 'update-available' ? AHEAD_STATUS[source] : meta.key
       const installed = repo.installed === true
       const version = repo.packageVersion ?? repo.installedVersion
-      const lastInstall = repo.lastInstall
+      const lastInstall = switchFailure ? undefined : repo.lastInstall
       const lastCheck = repo.lastCheck
-      const restartPending = repo.restartPending === true
+      const restartPending = !switchFailure && repo.restartPending === true
       const activation = repo.activation
       const hasUpdate = repo.flags?.hasUpdate === true
-      const canInstall = repo.flags?.canInstall !== false
+      const canInstall = Boolean(switchFailure) || repo.flags?.canInstall !== false
       const dirty = source === 'local-git' && repo.dirty === true
       const installedDirty = source === 'local-git' && lastInstall?.dirty === true
       const installLabel = busy ? tr('working')
-        : hasUpdate ? tr('update')
-          : installed ? tr('reinstall') : tr('install')
+        : developmentLink !== undefined ? tr('switchInstall')
+          : switchFailure ? tr('retry')
+            : hasUpdate ? tr('update')
+              : installed ? tr('reinstall') : tr('install')
       const certificateFailure = repo.error === 'tls-certificate'
 
       const rows = []
@@ -704,6 +750,20 @@ window.__ModuleLoader__.load({
       }
 
       const notes = []
+      if (developmentLink !== undefined) {
+        notes.push(h('div', { key: 'development-link', className: 'dki-note dki-note-warn' },
+          h('div', null, `${tr('developmentLink')}: `, h('code', null, developmentLink)),
+          h('div', null, tr('batchDevelopmentLink'))))
+      }
+      if (switchFailure) {
+        notes.push(h('div', { key: 'switch-failed', className: 'dki-note dki-note-error' },
+          tr('reasonSwitchInstallFailed'),
+          installed ? h('div', null, tr('switchInstallUnverified')) : null,
+          switchFailure.detail ? h('div', null, switchFailure.detail) : null))
+        if (switchFailure.restartPending === true) {
+          notes.push(h('div', { key: 'switch-removal-restart', className: 'dki-note dki-note-warn' }, tr('switchRemovalRestart')))
+        }
+      }
       if (status === 'archive-missing') {
         notes.push(h('div', { className: 'dki-note dki-note-warn' },
           `${tr('archiveMissingNote')} ${repo.errorDetail ?? ''}`.trim()))
@@ -716,7 +776,7 @@ window.__ModuleLoader__.load({
           notes.push(h('div', { className: 'dki-note dki-note-error' }, activation.detail))
         }
       }
-      if (installed && repo.batchEligible === false && repo.packageName !== ID && canInstall) {
+      if (!switchFailure && developmentLink === undefined && installed && repo.batchEligible === false && repo.packageName !== ID && canInstall) {
         notes.push(h('div', { className: 'dki-note dki-muted' }, tr('batchUntracked')))
       }
       if (repo.fetchError !== undefined) {
@@ -764,13 +824,28 @@ window.__ModuleLoader__.load({
     }
 
     function ConfirmDialog({ tr, state, onCancel, onConfirm }) {
-      return h('div', { className: 'dki-overlay', role: 'dialog', 'aria-modal': 'true' },
-        h('div', { className: 'dki-dialog' },
-          h('h2', null, state.title),
-          h('p', null, state.body),
-          h('div', { className: 'dki-dialog-actions' },
-            h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onCancel }, tr('cancel')),
-            h('button', { type: 'button', className: `dki-btn ${state.danger ? 'dki-btn-danger' : 'dki-btn-primary'}`, onClick: onConfirm }, state.label))))
+      const dialogRef = useRef(null)
+      const cancelRef = useRef(null)
+      const titleId = useId()
+      const descriptionId = useId()
+      useLayoutEffect(() => {
+        const dialog = dialogRef.current
+        if (dialog === null) return undefined
+        dialog.showModal()
+        cancelRef.current?.focus()
+        // Close before detaching the modal so the browser restores focus.
+        return () => dialog.close()
+      }, [])
+      return h('dialog', {
+        ref: dialogRef, className: 'dki-dialog', role: 'dialog', 'aria-modal': 'true',
+        'aria-labelledby': titleId, 'aria-describedby': descriptionId,
+        onCancel: (event) => { event.preventDefault(); onCancel() },
+      },
+      h('h2', { id: titleId }, state.title),
+      h('p', { id: descriptionId }, state.body),
+      h('div', { className: 'dki-dialog-actions' },
+        h('button', { ref: cancelRef, type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onCancel }, tr('cancel')),
+        h('button', { type: 'button', className: `dki-btn ${state.danger ? 'dki-btn-danger' : 'dki-btn-primary'}`, onClick: onConfirm }, state.label)))
     }
 
     function InstallerPanel({ tr }) {
@@ -1017,18 +1092,29 @@ window.__ModuleLoader__.load({
         }
       }, [notify, post, reloadAfter, scanRootsText, settingsDraft, tr])
 
-      const install = useCallback(async (repo) => {
+      const install = useCallback(async (repo, replaceDevelopmentLink) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
         setBusyId(repo.id)
         setNotice(null)
         try {
-          const result = await post('install', { id: repo.id })
-          await reloadAfter()
+          const result = await post('install', { id: repo.id, replaceDevelopmentLink })
+          if (result.repo?.id === repo.id) {
+            setData((current) => current === null ? current : {
+              ...current, repos: current.repos.map((entry) => entry.id === repo.id ? result.repo : entry),
+            })
+          }
           const application = result?.result?.application
-          if (application === 'restart-required') notify(tr('installedPending'), 'info')
-          else notify(tr('toastInstalled'))
+          const message = tr(application === 'restart-required' ? 'installedPending' : 'toastInstalled')
+          const refreshWarning = await reloadAfter().then(() => '', () => `\n${tr('installRefreshFailed')}`)
+          notify(`${message}${refreshWarning}`, application === 'restart-required' || refreshWarning ? 'info' : undefined)
         } catch (error) {
-          notify(error instanceof Error ? error.message : String(error), 'error')
+          const message = replaceDevelopmentLink !== undefined && error?.reason === 'uninstall-failed'
+            ? [tr('switchRemovalFailed'), error.detail].filter(Boolean).join('\n')
+            : error instanceof Error ? error.message : String(error)
+          // The profile may have changed even though the install request failed.
+          // Keep its error visible if the follow-up list request also fails.
+          const refreshWarning = await reloadAfter().then(() => '', () => `\n${tr('installRefreshFailed')}`)
+          notify(`${message}${refreshWarning}`, 'error')
         } finally {
           setBusyId(null)
         }
@@ -1102,6 +1188,20 @@ window.__ModuleLoader__.load({
         }
       }, [notify, post, reloadAfter, tr])
 
+      const requestInstall = useCallback((repo) => {
+        const developmentLink = developmentLinkOf(repo)
+        if (developmentLink === undefined) {
+          void install(repo)
+          return
+        }
+        setConfirm({
+          title: tr('switchInstallTitle'),
+          body: `${repo.packageName}\n${tr('developmentLink')}: ${developmentLink}\n\n${tr('switchInstallBody')}`,
+          label: tr('switchInstall'),
+          run: () => install(repo, developmentLink),
+        })
+      }, [install, tr])
+
       const requestUninstall = useCallback((repo) => {
         setConfirm({
           title: tr('uninstallTitle'),
@@ -1143,8 +1243,8 @@ window.__ModuleLoader__.load({
       const mutationsBlocked = updatingAll || updatingInstaller
       const updateActionsDisabled = loading || checking || checkingInstaller || mutationsBlocked || busyRef.current !== null
       const hasBatchCandidates = repos.some((repo) => repo.batchEligible === true)
-      const updates = repos.filter((repo) => repo.flags?.hasUpdate === true).length
-      const errors = repos.filter((repo) => repo.status === 'error').length
+      const updates = repos.filter((repo) => !switchFailureOf(repo) && repo.flags?.hasUpdate === true).length
+      const errors = repos.filter((repo) => switchFailureOf(repo) || repo.status === 'error').length
       const missing = repos.filter((repo) => repo.installed !== true).length
       const profileName = data?.profile?.name ?? ''
 
@@ -1451,7 +1551,7 @@ window.__ModuleLoader__.load({
                     reasonText,
                     busy: busyId === repo.id,
                     updatingAll: mutationsBlocked,
-                    onInstall: () => { void install(repo) },
+                    onInstall: () => requestInstall(repo),
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
                     onOpenSettings: openSettings,
