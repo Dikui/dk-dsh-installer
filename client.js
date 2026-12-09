@@ -219,6 +219,7 @@ window.__ModuleLoader__.load({
         restartBatchHint: 'Quit and reopen DeepSeek Harness to apply pending updates. No reinstall needed.',
         trackingTitle: 'Installed plugins · Track upstream',
         trackingHint: 'Register a public GitHub repository for a plugin installed from a local .tgz. Saving the source is offline; checking and installing are manual.',
+        trackingUpdatesBadge: 'updates',
         trackingEmpty: 'No dk-dsh-* plugin is installed directly from a local .tgz in this profile.',
         trackingSuggested: 'Manifest suggestion',
         trackingNoSuggestion: 'No GitHub repository is suggested in this archive; enter owner/repo.',
@@ -493,6 +494,7 @@ window.__ModuleLoader__.load({
         restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
         trackingTitle: '已安装插件 · 跟踪上游',
         trackingHint: '为通过本地 .tgz 安装的插件登记公开 GitHub 仓库。保存来源不联网；检查和安装都需要手动触发。',
+        trackingUpdatesBadge: '个可更新',
         trackingEmpty: '当前 profile 中没有以本地 .tgz 直接安装的 dk-dsh-* 插件。',
         trackingSuggested: '包清单建议',
         trackingNoSuggestion: '归档中没有可用的 GitHub 仓库建议，请手动填写 owner/repo。',
@@ -582,6 +584,15 @@ window.__ModuleLoader__.load({
       .dki-panel-head h2, .dki-section-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
       .dki-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 20px 0 10px; }
       .dki-section-count { color: var(--dsw-alias-label-secondary); font-weight: 400; }
+      .dki-collapse { border-top: 1px solid var(--dsw-alias-border-l2); margin-top: 24px; }
+      .dki-collapse > summary { list-style: none; cursor: pointer; user-select: none; }
+      .dki-collapse > summary::-webkit-details-marker { display: none; }
+      .dki-collapse-summary h2 { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+      .dki-collapse-summary:hover h2 { color: var(--dsw-alias-brand-primary); }
+      .dki-collapse-badge { font-weight: 500; }
+      .dki-collapse-chevron { display: inline-block; width: 18px; text-align: center; color: var(--dsw-alias-label-secondary); transition: transform 150ms ease; }
+      .dki-collapse[open] .dki-collapse-chevron { transform: rotate(90deg); }
+
       .dki-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
       .dki-form-grid .dki-field-wide { grid-column: 1 / -1; }
       .dki-field { display: flex; flex-direction: column; gap: 5px; }
@@ -1547,6 +1558,9 @@ window.__ModuleLoader__.load({
       }, [])
 
       const trackingItems = Array.isArray(tracking?.items) ? tracking.items : []
+      const trackingUpdates = trackingItems.filter(
+        (item) => item.tracking?.lastCheck?.status === 'update-available',
+      ).length
 
       busyRef.current = busyId ?? registeringKey ?? (savingSettings ? 'settings' : null)
       const installer = data?.installer
@@ -1814,35 +1828,6 @@ window.__ModuleLoader__.load({
             : null,
 
           h('div', { className: 'dki-section-head' },
-            h('h2', null, tr('trackingTitle'), ' ',
-              h('span', { className: 'dki-section-count' }, `· ${trackingItems.length}`))),
-          h('p', { className: 'dki-muted' }, tr('trackingHint')),
-          trackingResult !== null
-            ? h('div', { role: 'status', className: `dki-notice dki-notice-${trackingResult.tone}` }, trackingResult.text)
-            : null,
-          tracking === null
-            ? null
-            : trackingItems.length === 0
-              ? h('div', { className: 'dki-empty' }, h('p', null, tr('trackingEmpty')))
-              : h('div', { className: 'dki-list' },
-                trackingItems.map((item) => h(TrackingCard, {
-                  key: item.packageName,
-                  item,
-                  tr,
-                  form: trackingForm?.packageName === item.packageName ? trackingForm : null,
-                  busy: trackingBusy !== null,
-                  saving: trackingBusy === `register:${item.packageName}`,
-                  checking: trackingBusy === `check:${item.packageName}`,
-                  installing: trackingBusy === `install:${item.packageName}`,
-                  onOpenForm: openTrackingForm,
-                  onCheck: (packageName) => { void checkTracking(packageName) },
-                  onInstall: requestTrackingInstall,
-                  onCancel: () => setTrackingForm(null),
-                  onSubmit: saveTrackingSource,
-                  setForm: setTrackingForm,
-                }))),
-
-          h('div', { className: 'dki-section-head' },
             h('h2', null, tr('repos'), ' ', h('span', { className: 'dki-section-count' }, `· ${repos.length}`)),
             h('button', {
               type: 'button',
@@ -1910,6 +1895,40 @@ window.__ModuleLoader__.load({
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
                     onOpenSettings: openSettings,
+                  })))),
+
+          tracking === null
+            ? null
+            : h('details', { className: 'dki-collapse' },
+              h('summary', { className: 'dki-section-head dki-collapse-summary' },
+                h('h2', null, tr('trackingTitle'), ' ',
+                  h('span', { className: 'dki-section-count' }, `· ${trackingItems.length}`),
+                  trackingUpdates > 0
+                    ? h('span', { className: 'dki-badge dki-badge-update dki-collapse-badge' }, `${trackingUpdates} ${tr('trackingUpdatesBadge')}`)
+                    : null),
+                h('span', { className: 'dki-collapse-chevron', 'aria-hidden': 'true' }, '▸')),
+              h('p', { className: 'dki-muted' }, tr('trackingHint')),
+              trackingResult !== null
+                ? h('div', { role: 'status', className: `dki-notice dki-notice-${trackingResult.tone}` }, trackingResult.text)
+                : null,
+              trackingItems.length === 0
+                ? h('div', { className: 'dki-empty' }, h('p', null, tr('trackingEmpty')))
+                : h('div', { className: 'dki-list' },
+                  trackingItems.map((item) => h(TrackingCard, {
+                    key: item.packageName,
+                    item,
+                    tr,
+                    form: trackingForm?.packageName === item.packageName ? trackingForm : null,
+                    busy: trackingBusy !== null,
+                    saving: trackingBusy === `register:${item.packageName}`,
+                    checking: trackingBusy === `check:${item.packageName}`,
+                    installing: trackingBusy === `install:${item.packageName}`,
+                    onOpenForm: openTrackingForm,
+                    onCheck: (packageName) => { void checkTracking(packageName) },
+                    onInstall: requestTrackingInstall,
+                    onCancel: () => setTrackingForm(null),
+                    onSubmit: saveTrackingSource,
+                    setForm: setTrackingForm,
                   })))),
 
         confirm !== null

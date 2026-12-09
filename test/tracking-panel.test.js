@@ -165,3 +165,14 @@ test('a tracking check shows its failure and never presents the old commit for i
   assert.deepEqual(requests[0].body, { packageName: 'dk-dsh-demo' })
   await act(async () => requests[0].respond({ ok: true, items: [failed] }))
 })
+
+test('the tracking group is a collapsed section under the repositories list', async (t) => {
+  const { view } = await renderPanel(t, { items: [item()] })
+  const details = view.root.findAllByType('details')
+  assert.equal(details.length, 1)
+  assert.equal(details[0].props.open, undefined, 'the group starts collapsed')
+  const summary = details[0].findByType('summary')
+  assert.match(text(summary), /Installed plugins · Track upstream\s+· 1/)
+  assert.match(text(summary), /1 updates/)
+  assert.equal(details[0].findAllByType('article').length, 1, 'the cards stay inside the group')
+})
