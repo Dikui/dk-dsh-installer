@@ -199,6 +199,56 @@ async function removeFixtureLock(fixture, ...args) {
   return result
 }
 
+// Medium regression: pnpm 11.28.5 removed the root dependency but left Chronos's symlink.
+test('a confirmed switch installs over an orphaned development link without asking DSH to remove it', async (t) => {
+  const { operations, manager, id, profile, repo, target, calls } = await registeredLink(t)
+  const moduleDir = join(profile, 'node_modules/demo-plugin')
+  const checkoutManifest = await readFile(join(repo, 'package.json'), 'utf8')
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: {} }))
+  await writeFile(join(profile, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+  manager.removeBundle = async () => ({ application: 'failed', error: { code: 'not-removable' } })
+  const { installBundle } = manager
+  manager.installBundle = async (spec, options) => {
+    // Stand in for pnpm replacing the symlink when adding the now-unregistered package.
+    assert.equal(await realpath(moduleDir), target)
+    await rm(moduleDir)
+    const result = await installBundle(spec, options)
+    await writeFile(join(profile, 'pnpm-lock.yaml'), `importers:\n  .:\n    dependencies:\n      demo-plugin:\n        version: '${spec}'\n`)
+    return result
+  }
+
+  await assert.rejects(operations.install(id), { code: 'development-link-confirmation' })
+  const switched = await operations.install(id, target)
+  assert.deepEqual(calls.map((call) => call.operation), ['install'])
+  assert.equal(switched.repo.developmentLink, undefined)
+  assert.equal(switched.repo.installedVersion, '0.0.1')
+  assert.equal(switched.repo.batchEligible, true)
+  assert.equal(await readFile(join(repo, 'package.json'), 'utf8'), checkoutManifest)
+})
+
+// Medium regression: a successful DSH removal may leave the same checkout symlink for pnpm add to replace.
+test('a confirmed switch completes when DSH removes the records but pnpm leaves the original link', async (t) => {
+  const { operations, manager, id, profile, target, calls } = await registeredLink(t)
+  const moduleDir = join(profile, 'node_modules/demo-plugin')
+  const { installBundle } = manager
+  manager.removeBundle = async (name) => {
+    calls.push({ operation: 'remove', name })
+    await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: {} }))
+    await rm(join(profile, 'pnpm-lock.yaml'))
+    return { application: 'restart-required', restartReason: 'no-hmr' }
+  }
+  manager.installBundle = async (spec, options) => {
+    assert.equal(await realpath(moduleDir), target)
+    await rm(moduleDir)
+    return installBundle(spec, options)
+  }
+
+  const switched = await operations.install(id, target)
+  assert.deepEqual(calls.map((call) => call.operation), ['remove', 'install'])
+  assert.equal(switched.repo.developmentLink, undefined)
+  assert.equal(switched.repo.restartPending, true)
+})
+
 test('a confirmed switch removes the linked dependency and verifies the packaged resolution at the same version', async (t) => {
   const fixture = await registeredLink(t)
   const { operations, manager, id, profile, repo, target, calls } = fixture
@@ -282,6 +332,23 @@ test('a failed removal or tarball validation never reaches package installation'
   await writeFile(join(profile, 'pnpm-lock.yaml'), 'importers: [')
   await assert.rejects(operations.install(id, target), { code: 'profile-resolution' })
   assert.deepEqual(calls, [])
+})
+
+// Medium regression: only the confirmed checkout may remain when removal finishes.
+test('a switch refuses to overwrite a different checkout that appears during removal', async (t) => {
+  const { operations, manager, id, profile, target, calls, base } = await registeredLink(t)
+  const { removeBundle } = manager
+  const replacement = join(base, 'different-checkout')
+  await mkdir(replacement)
+  const moduleDir = join(profile, 'node_modules/demo-plugin')
+  manager.removeBundle = async (...args) => {
+    const result = await removeFixtureLock({ profile, removeBundle }, ...args)
+    await symlink(replacement, moduleDir, 'junction')
+    return result
+  }
+  await assert.rejects(operations.install(id, target), { code: 'uninstall-failed' })
+  assert.deepEqual(calls.map((call) => call.operation), ['remove'])
+  assert.equal(await realpath(moduleDir), await realpath(replacement))
 })
 
 test('a missing bundle patch is rejected before the linked package is removed', async (t) => {

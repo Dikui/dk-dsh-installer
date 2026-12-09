@@ -197,6 +197,13 @@ function profilePackage(profile, name) {
   return inspectPackage(profile, name, dependencySpec(profile.manifest, name))
 }
 
+function hasPackageRecord(profile, name) {
+  const bundles = profile.manifest.dsh?.profile?.bundles
+  return Object.hasOwn(profile.manifest.dependencies ?? {}, name)
+    || Object.hasOwn(profile.lock.dependencies ?? {}, name)
+    || (Array.isArray(bundles) && bundles.includes(name))
+}
+
 function switchFailureFor(repo, profile) {
   const dir = resolve(profile.dir)
   return repo.switchFailures?.find((failure) => failure.profileDir === dir)
@@ -1326,7 +1333,9 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         if (!switching && previousFailure !== undefined && target.spec !== undefined && !retryingSavedPackage) {
           throw new OperationError('switch-dependency-changed', target.spec)
         }
-        const needsRemoval = switching || retryingSavedPackage
+        // An existing profile record needs removal. If only a checkout symlink
+        // remains after removal, pnpm add can replace it.
+        const needsRemoval = (switching && hasPackageRecord(beforeInstall, repo.packageName)) || retryingSavedPackage
         if (typeof manager?.installBundle !== 'function' || (needsRemoval && typeof manager.removeBundle !== 'function')) {
           throw new OperationError('no-plugin-manager', 'pluginManager service is not available')
         }
@@ -1359,8 +1368,12 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           } catch (error) {
             throw removalError ?? commandOrInstallFailure(error, 'uninstall-failed')
           }
-          if (afterRemoval.lock.error || remaining.spec !== undefined
-            || remaining.resolution !== undefined || remaining.moduleReal !== undefined) {
+          // Tolerate only the exact checkout redirect the owner confirmed, not
+          // a different package or newly linked checkout that appeared meanwhile.
+          const originalLinkRemains = switching && remaining.developmentLink === target.developmentLink
+            && remaining.moduleReal === target.moduleReal
+          if (afterRemoval.lock.error || hasPackageRecord(afterRemoval, repo.packageName)
+            || (remaining.moduleReal !== undefined && !originalLinkRemains)) {
             throw removalError ?? new OperationError('uninstall-failed', afterRemoval.lock.error ?? 'the old dependency still resolves after removal')
           }
           if (removalError !== undefined) {
