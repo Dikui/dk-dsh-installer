@@ -39,15 +39,15 @@ window.__ModuleLoader__.load({
         batchUntracked: 'Update or reinstall this plugin individually once to include it in Update all.',
         batchRunning: 'Checking and updating eligible plugins…',
         batchNoEligible: 'No installed plugins qualify for batch update.',
-        batchAllCurrent: 'No remote updates found for eligible plugins.',
+        batchAllCurrent: 'No updates found for eligible plugins.',
         batchUpdated: 'Updated',
-        batchCurrent: 'No remote update',
+        batchCurrent: 'No update',
         batchFailed: 'Failed',
         batchSkipped: 'Skipped',
         addRepo: 'Register a repository',
         addRepoTitle: 'Register a plugin repository',
         urlLabel: 'Git URL or local path',
-        urlHint: 'HTTPS or SSH URL, or an absolute path to a local git repository or .tgz archive.',
+        urlHint: 'HTTPS or SSH URL, or an absolute path to a local git repository or .tgz archive. Remote sources pull the branch; local git reads its current HEAD; .tgz installs the archive directly.',
         branchLabel: 'Branch',
         buildLabel: 'Build command (optional)',
         buildHint: 'Runs during installation, before npm pack.',
@@ -95,12 +95,13 @@ window.__ModuleLoader__.load({
         statMissing: 'Not installed',
         emptyTitle: 'No repositories registered',
         emptyBody: 'Enter a Git URL or local path, or scan installed plugins.',
-        statusCurrent: 'No remote update found',
+        statusCurrent: 'No update found',
         statusUpdateUnknown: 'Update status unknown',
         statusRemoteAhead: 'Remote update',
         statusNotInstalled: 'Not installed',
         statusMissing: 'Clone cache missing',
-        statusLocalAhead: 'Local update',
+        statusLocalAhead: 'Local git update',
+        statusArchiveAhead: 'Archive update',
         statusArchiveMissing: 'Archive missing',
         statusError: 'Error',
         branch: 'Branch',
@@ -160,9 +161,16 @@ window.__ModuleLoader__.load({
         reasonInstallerSourceMissing: 'The Installer package source does not exist.',
         reasonOperationError: 'The operation failed.',
         reasonUnknown: 'The operation failed.',
-        sourceGit: 'Remote',
+        sourceGit: 'Remote git',
         sourceLocalGit: 'Local git',
         sourceTgz: 'Local archive',
+        updateMethod: 'Update method',
+        methodGit: 'Remote branch',
+        methodLocalGit: 'Local worktree',
+        methodTgz: 'Local archive',
+        methodGitHint: 'Fetches the remote branch, then installs that commit.',
+        methodLocalGitHint: 'Reads the current working-tree HEAD; uncommitted changes are included.',
+        methodTgzHint: 'Compares the archive digest, then installs that .tgz directly.',
         path: 'Path',
         dirtyCheck: 'The working tree has uncommitted changes. They will be included in the next install.',
         dirtyInstall: 'This install includes uncommitted working-tree changes.',
@@ -221,15 +229,15 @@ window.__ModuleLoader__.load({
         batchUntracked: '请先单独更新或重新安装一次，此插件才会纳入一键更新。',
         batchRunning: '正在检查并更新符合条件的插件…',
         batchNoEligible: '没有符合批量更新条件的插件。',
-        batchAllCurrent: '符合条件的插件未发现远端更新。',
+        batchAllCurrent: '符合条件的插件未发现更新。',
         batchUpdated: '已更新',
-        batchCurrent: '无远端更新',
+        batchCurrent: '无更新',
         batchFailed: '失败',
         batchSkipped: '已跳过',
         addRepo: '登记仓库',
         addRepoTitle: '登记插件仓库',
         urlLabel: 'Git 地址或本地路径',
-        urlHint: '支持 HTTPS/SSH 地址，或本地 git 仓库、.tgz 归档的绝对路径。',
+        urlHint: '支持 HTTPS/SSH 地址，或本地 git 仓库、.tgz 归档的绝对路径。远端拉取分支，本地 git 读取当前 HEAD，.tgz 直接安装归档。',
         branchLabel: '分支',
         buildLabel: '构建命令（可选）',
         buildHint: '登记时不执行；安装时在 npm pack 前执行。',
@@ -277,12 +285,13 @@ window.__ModuleLoader__.load({
         statMissing: '未安装',
         emptyTitle: '还没有登记仓库',
         emptyBody: '输入 Git 地址或本地路径，或扫描已安装插件。',
-        statusCurrent: '未发现远端更新',
+        statusCurrent: '未发现更新',
         statusUpdateUnknown: '更新状态未知',
         statusRemoteAhead: '远端有更新',
         statusNotInstalled: '未安装',
         statusMissing: '克隆缓存不存在',
-        statusLocalAhead: '本地有更新',
+        statusLocalAhead: '本地 git 有更新',
+        statusArchiveAhead: '归档有更新',
         statusArchiveMissing: '归档缺失',
         statusError: '错误',
         branch: '分支',
@@ -342,9 +351,16 @@ window.__ModuleLoader__.load({
         reasonInstallerSourceMissing: '安装器安装源不存在。',
         reasonOperationError: '操作失败。',
         reasonUnknown: '操作失败。',
-        sourceGit: '远端',
+        sourceGit: '远端 git',
         sourceLocalGit: '本地 git',
         sourceTgz: '本地归档',
+        updateMethod: '更新方式',
+        methodGit: '远端分支',
+        methodLocalGit: '本地工作区',
+        methodTgz: '本地归档',
+        methodGitHint: '拉取远端分支后安装该提交。',
+        methodLocalGitHint: '读取本地工作区 HEAD，未提交改动会一起安装。',
+        methodTgzHint: '比较归档摘要后直接安装该 .tgz。',
         path: '路径',
         dirtyCheck: '工作区有未提交改动，安装时会一并打包。',
         dirtyInstall: '本次安装包含工作区未提交改动。',
@@ -427,6 +443,11 @@ window.__ModuleLoader__.load({
       .dki-badge-warn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent); }
       .dki-badge-danger { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
       .dki-badge-muted { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
+      .dki-badge-method { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); gap: 6px; }
+      .dki-method-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+      .dki-method-dot-git { background: var(--dsw-alias-brand-primary); }
+      .dki-method-dot-local-git { background: var(--dsw-alias-state-warn-primary); }
+      .dki-method-dot-tgz { background: var(--dsw-alias-state-success-primary); }
       .dki-details { margin-top: 8px; font-size: 14px; }
       .dki-details summary { width: fit-content; cursor: pointer; color: var(--dsw-alias-label-secondary); }
       .dki-details dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px 16px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -505,6 +526,19 @@ window.__ModuleLoader__.load({
       error: { key: 'statusError', tone: 'danger' },
     }
 
+    // Each source updates differently; name the method instead of showing one
+    // generic "update" label for remote branches, working trees and archives.
+    const UPDATE_METHODS = {
+      git: { key: 'methodGit', hint: 'methodGitHint', dot: 'git' },
+      'local-git': { key: 'methodLocalGit', hint: 'methodLocalGitHint', dot: 'local-git' },
+      tgz: { key: 'methodTgz', hint: 'methodTgzHint', dot: 'tgz' },
+    }
+    const AHEAD_STATUS = {
+      git: 'statusRemoteAhead',
+      'local-git': 'statusLocalAhead',
+      tgz: 'statusArchiveAhead',
+    }
+
     function reasonKey(reason) {
       if (typeof reason !== 'string' || reason.length === 0) return undefined
       return `reason${reason.split(/[-_]/).filter(Boolean).map((part) => part[0].toUpperCase() + part.slice(1)).join('')}`
@@ -567,11 +601,24 @@ window.__ModuleLoader__.load({
       const summary = updated.length || failed.length
         ? counts.filter(([, count]) => count > 0).map(([key, count]) => `${tr(key)}: ${count}`).join(' · ')
         : tr(current > 0 ? 'batchAllCurrent' : 'batchNoEligible')
+      // Only spell out the method when a batch actually mixed sources.
+      const methods = new Map()
+      for (const item of updated) {
+        const source = UPDATE_METHODS[item.source] === undefined ? 'git' : item.source
+        methods.set(source, (methods.get(source) ?? 0) + 1)
+      }
+      const methodSummary = methods.size > 1
+        ? [...methods].map(([source, count]) => `${tr(UPDATE_METHODS[source].key)}: ${count}`).join(' · ')
+        : undefined
       return h('div', { role: 'status', className: `dki-notice dki-notice-${failed.length ? 'error' : 'info'}` },
-        h('div', null, summary),
+        h('div', null, methodSummary === undefined ? summary : `${summary} · ${methodSummary}`),
         restartCount > 0 ? h('div', null, tr('restartBatchHint')) : null,
-        failed.map(({ packageName, reason, detail }) => h('div', { key: packageName },
-          `${packageName}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)),
+        failed.map(({ packageName, reason, detail, source }) => {
+          const method = UPDATE_METHODS[source]
+          const label = method === undefined ? packageName : `${packageName} (${tr(method.key)})`
+          return h('div', { key: packageName },
+            `${label}: ${reasonText(reason)}`, detail ? `\n${detail}` : null)
+        }),
         skipped.length > 0 ? h('div', null, `${tr('batchSkipped')}: ${skipped.join(', ')}`) : null)
     }
 
@@ -588,10 +635,11 @@ window.__ModuleLoader__.load({
     }) {
       const source = repo.source === 'local-git' || repo.source === 'tgz' ? repo.source : 'git'
       const sourceKey = source === 'local-git' ? 'sourceLocalGit' : source === 'tgz' ? 'sourceTgz' : 'sourceGit'
+      const method = UPDATE_METHODS[source] ?? UPDATE_METHODS.git
       const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
       const meta = STATUS_META[status] ?? STATUS_META.error
-      // A registered local source never compares against a remote branch; say "local update" instead.
-      const statusKey = status === 'update-available' && source !== 'git' ? 'statusLocalAhead' : meta.key
+      // The update label names the method: remote commit, local HEAD or archive digest.
+      const statusKey = status === 'update-available' ? AHEAD_STATUS[source] : meta.key
       const installed = repo.installed === true
       const version = repo.packageVersion ?? repo.installedVersion
       const lastInstall = repo.lastInstall
@@ -612,6 +660,7 @@ window.__ModuleLoader__.load({
         rows.push(h('dt', null, label), h('dd', null, String(value)))
       }
       push(tr('source'), tr(sourceKey))
+      push(tr('updateMethod'), tr(method.hint))
       if (typeof repo.url === 'string' && repo.url.length > 0) push(tr('remote'), repo.url)
       if (typeof repo.path === 'string' && repo.path.length > 0) push(tr('path'), repo.path)
       if (source === 'git') {
@@ -667,7 +716,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dki-package' }, repo.packageName),
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
             h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(statusKey)),
-            h('span', { className: 'dki-badge dki-badge-muted' }, tr(sourceKey))),
+            h('span', { className: 'dki-badge dki-badge-method', title: tr(method.hint) },
+              h('span', { className: `dki-method-dot dki-method-dot-${method.dot}`, 'aria-hidden': 'true' }),
+              tr(method.key))),
           h('button', {
             type: 'button',
             className: restartPending && !hasUpdate ? 'dki-btn' : 'dki-btn dki-btn-primary',

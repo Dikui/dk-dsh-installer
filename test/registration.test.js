@@ -102,10 +102,14 @@ test('local cards state the source and uncommitted changes', async (t) => {
     lastInstall: { at: '2026-01-02T03:04:05.000Z', version: '0.1.0', commit: 'a'.repeat(40), dirty: true },
   }
   const { view } = await renderPanel(t, [repo])
-  const card = visibleText(view.root.findByType('article'))
-  assert.ok(card.includes('Local git'), card)
-  assert.ok(card.includes('The working tree has uncommitted changes'), card)
-  assert.ok(card.includes('This install includes uncommitted working-tree changes'), card)
+  const card = view.root.findByType('article')
+  const summary = visibleText(card)
+  assert.ok(summary.includes('Local worktree'), summary)
+  assert.ok(summary.includes('The working tree has uncommitted changes'), summary)
+  assert.ok(summary.includes('This install includes uncommitted working-tree changes'), summary)
+  const details = card.findByType('details').children.map(visibleText).join(' ')
+  assert.ok(details.includes('Local git'), details)
+  assert.match(details, /Update method.*Reads the current working-tree HEAD/)
 })
 
 test('repository details stay available without crowding the update action', async (t) => {
@@ -117,8 +121,9 @@ test('repository details stay available without crowding the update action', asy
   const { view } = await renderPanel(t, [repo])
   const card = view.root.findByType('article')
   const summary = visibleText(card)
-  for (const text of ['alpha-plugin', 'v1.2.0', 'Remote update', 'Update', 'Details and actions']) assert.ok(summary.includes(text), text)
+  for (const text of ['alpha-plugin', 'v1.2.0', 'Remote update', 'Remote branch', 'Update', 'Details and actions']) assert.ok(summary.includes(text), text)
   const details = card.findByType('details')
+  assert.match(details.children.map(visibleText).join(' '), /Update method.*Fetches the remote branch/)
   for (const text of [repo.dir, repo.buildCommand, 'Uninstall', 'Remove from list']) {
     assert.ok(!summary.includes(text), text)
     assert.ok(details.children.some((child) => visibleText(child).includes(text)), text)
@@ -133,7 +138,7 @@ test('repository shows a pending restart without suggesting a reinstall', async 
   }])
   const card = view.root.findByType('article')
   const summary = visibleText(card)
-  assert.match(summary, /No remote update/)
+  assert.match(summary, /No update found/)
   assert.match(summary, /Quit and reopen DeepSeek Harness/)
   assert.doesNotMatch(summary, /unmanaged-plugin/)
   assert.doesNotMatch(button('Reinstall').props.className, /dki-btn-primary/)
@@ -178,15 +183,37 @@ test('one-click update runs even with no cached updates and reports partial resu
   assert.match(visibleText(view.root.findByProps({ role: 'status' })), /Checking and updating/)
 
   await act(async () => requests[0].respond({
-    ok: true, updated: [{ packageName: 'alpha-plugin', application: 'restart-required' }], current: 0,
-    skipped: [], failed: [{ packageName: 'beta-plugin', reason: 'fetch-failed' }],
+    ok: true, updated: [
+      { packageName: 'alpha-plugin', application: 'restart-required', source: 'git' },
+      { packageName: 'local-plugin', application: 'applied', source: 'local-git' },
+    ], current: 0,
+    skipped: [], failed: [{ packageName: 'beta-plugin', source: 'tgz', reason: 'fetch-failed' }],
   }))
   const summary = visibleText(view.root.findByProps({ role: 'status' }))
-  assert.match(summary, /Updated: 1/)
+  assert.match(summary, /Updated: 2/)
   assert.match(summary, /Restart required: 1/)
+  assert.match(summary, /Remote branch: 1.*Local worktree: 1/)
   assert.match(summary, /Quit and reopen DeepSeek Harness.*No reinstall needed/)
-  assert.match(summary, /beta-plugin.*Fetching the remote branch failed/)
+  assert.match(summary, /beta-plugin \(Local archive\).*Fetching the remote branch failed/)
   assert.equal(button('Update all').props.disabled, false)
+})
+
+test('cards mark how each source is updated', async (t) => {
+  const common = { installed: true, status: 'update-available', flags: { hasUpdate: true, canInstall: true } }
+  const { view } = await renderPanel(t, [
+    { ...common, id: 'remote', packageName: 'remote-plugin', source: 'git', url: 'https://example.com/remote.git', branch: 'main' },
+    { ...common, id: 'local', packageName: 'local-plugin', source: 'local-git', path: '/tmp/local-plugin' },
+    { ...common, id: 'archive', packageName: 'archive-plugin', source: 'tgz', path: '/tmp/archive-plugin.tgz' },
+  ])
+  const cards = view.root.findAllByType('article')
+  const summary = cards.map(visibleText)
+  assert.match(summary[0], /Remote update.*Remote branch/)
+  assert.match(summary[1], /Local git update.*Local worktree/)
+  assert.match(summary[2], /Archive update.*Local archive/)
+  const details = cards.map((card) => card.findByType('details').children.map(visibleText).join(' '))
+  assert.match(details[0], /Update method.*Fetches the remote branch/)
+  assert.match(details[1], /Update method.*Reads the current working-tree HEAD/)
+  assert.match(details[2], /Update method.*Compares the archive digest/)
 })
 
 // Small regression: one Register click used to mark every scan result as registering.

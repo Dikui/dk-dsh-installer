@@ -1412,15 +1412,16 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
       if (candidates.some((repo) => sourceOf(repo) !== 'tgz')) await requireGit(store.settings().gitTimeoutMs, store.settings())
       for (const repo of candidates) {
         const { id, packageName } = repo
+        const source = sourceOf(repo)
         try {
           const { status, application } = await operations.install(id, true)
           if (status === 'current') result.current += 1
-          else if (status === 'updated') result.updated.push({ packageName, application })
+          else if (status === 'updated') result.updated.push({ packageName, source, application })
           else result.skipped.push(packageName)
         } catch (error) {
           const reason = error instanceof OperationError ? error.code : 'operation-error'
           const detail = error instanceof OperationError ? error.detail : String(error)
-          result.failed.push({ packageName, reason, detail: detail?.slice(-6000) })
+          result.failed.push({ packageName, source, reason, detail: detail?.slice(-6000) })
         }
       }
       return result

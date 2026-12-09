@@ -169,6 +169,7 @@ test('batch update only installs registered, tracked plugins whose remote commit
 
   const result = await operations.updateAll()
   assert.deepEqual(result.updated.map((item) => item.packageName), ['demo-plugin'])
+  assert.deepEqual(result.updated.map((item) => item.source), ['git'])
   assert.deepEqual(result.failed, [])
   assert.equal(result.current, 1)
   assert.deepEqual(result.skipped, [])
