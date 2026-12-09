@@ -63,6 +63,9 @@ export async function openStore(ctx) {
 
   const clone = (value) => structuredClone(value)
   const find = (id) => state.repos.find((repo) => repo.id === id)
+  const findTracking = (profileDir, packageName) => state.tracking.find(
+    (record) => record.profileDir === profileDir && record.packageName === packageName,
+  )
 
   return {
     path,
@@ -70,6 +73,30 @@ export async function openStore(ctx) {
     settings: () => clone(state.settings),
     repos: () => clone(state.repos),
     find: (id) => (find(id) === undefined ? undefined : clone(find(id))),
+    tracking: () => clone(state.tracking),
+    findTracking: (profileDir, packageName) => (
+      findTracking(profileDir, packageName) === undefined ? undefined : clone(findTracking(profileDir, packageName))
+    ),
+    async addTracking(record) {
+      if (findTracking(record.profileDir, record.packageName) !== undefined) throw new Error('duplicate')
+      state.tracking.push(clone(record))
+      await persist()
+      return clone(record)
+    },
+    async updateTracking(id, patch) {
+      const index = state.tracking.findIndex((record) => record.id === id)
+      if (index < 0) return undefined
+      state.tracking[index] = { ...state.tracking[index], ...clone(patch) }
+      await persist()
+      return clone(state.tracking[index])
+    },
+    async removeTracking(id) {
+      const index = state.tracking.findIndex((record) => record.id === id)
+      if (index < 0) return false
+      state.tracking.splice(index, 1)
+      await persist()
+      return true
+    },
     async add(repo) {
       if (find(repo.id) !== undefined || state.repos.some((item) => item.packageName === repo.packageName)) {
         throw new Error('duplicate')

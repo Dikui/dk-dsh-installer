@@ -427,9 +427,10 @@ export async function listTarballEntries(tarball, timeout) {
  * @param {{ dir: string, buildCommand?: string }} repo - Checkout with its build command.
  * @param {{ commandTimeoutMs: number, defaultBuildCommand?: string }} settings - Settings.
  * @param {{ archiveRoot: string, directoryName: string }} target - Destination.
+ * @param {{ ignoreScripts?: boolean }} [options] - Skip package lifecycle scripts.
  * @returns {Promise<Record<string, any>>} Pack result.
  */
-export async function packRepo(repo, settings, target) {
+export async function packRepo(repo, settings, target, { ignoreScripts = false } = {}) {
   const archiveDir = join(target.archiveRoot, target.directoryName)
   await mkdir(archiveDir, { recursive: true, mode: 0o700 })
   const buildCommand = typeof repo.buildCommand === 'string' && repo.buildCommand.trim().length > 0
@@ -456,7 +457,7 @@ export async function packRepo(repo, settings, target) {
   const npm = await resolveExecutable('npm')
   if (npm === null) return { ok: false, reason: 'npm-unavailable', archiveDir }
   const args = ['pack', '--pack-destination', archiveDir]
-  if (buildCommand.length > 0) args.push('--ignore-scripts')
+  if (ignoreScripts || buildCommand.length > 0) args.push('--ignore-scripts')
   const packed = await run(npm, args, {
     cwd: repo.dir,
     timeout: settings.commandTimeoutMs,

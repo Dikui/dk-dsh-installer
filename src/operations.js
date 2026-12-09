@@ -39,6 +39,17 @@ import {
 import { CERTIFICATE_REASON, isCertificateFailure } from './tls.js'
 import { activationState, attemptActivation, disposeActivation } from './activation.js'
 import { inspectPackage, readProfileLock } from './profile-resolution.js'
+import {
+  TrackingError,
+  downloadTrackingBlobs,
+  githubRepository,
+  materializeTrackingTree,
+  readTrackingManifest,
+  readTrackingTree,
+  removeTrackingTree,
+  resolveTrackingBranch,
+  trackingCacheRoot,
+} from './tracking.js'
 
 // Process start stays stable across Client refreshes and Host plugin reloads.
 const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
@@ -711,6 +722,156 @@ async function inspect(store, repo, ctx) {
   return derive(repo, store.settings(), await readProfile(ctx))
 }
 
+/** @param {any} profile @param {string} name @returns {boolean} Whether the profile selects this bundle. */
+function trackingEnabled(profile, name) {
+  const bundles = profile.manifest?.dsh?.profile?.bundles
+  return Array.isArray(bundles) && bundles.includes(name)
+}
+
+/**
+ * Facts about one plugin that the current profile installed directly from a
+ * local `.tgz`. Only direct dependencies are considered; a transitive tarball
+ * is not something the user can confirm upstream for this plugin.
+ * @param {any} profile - Profile snapshot.
+ * @param {string} packageName - Expected package name.
+ * @param {any} settings - Installer settings.
+ * @returns {Promise<any | undefined>} Facts, or undefined when it is not a local tgz bundle.
+ */
+async function trackingPackage(profile, packageName, settings) {
+  if (packageName === INSTALLER_PACKAGE || !packageName.startsWith('dk-dsh-')) return undefined
+  const spec = dependencySpec(profile.manifest, packageName)
+  if (typeof spec !== 'string' || !spec.startsWith('file:') || !/\.tgz$/i.test(spec)) return undefined
+  const target = dependencyPath(spec, profile.dir)
+  if (target === undefined) return undefined
+  const resolved = await realpath(target).catch(() => resolve(target))
+  let info
+  try {
+    info = await stat(resolved)
+  } catch {
+    return undefined
+  }
+  if (!info.isFile()) return undefined
+  const manifestResult = await readTarballManifest(resolved, settings.commandTimeoutMs)
+  if (!manifestResult.ok || manifestResult.manifest?.name !== packageName) return undefined
+  const manifest = manifestResult.manifest
+  try {
+    bundlePatchFiles(manifest)
+  } catch {
+    return undefined
+  }
+  const version = typeof manifest.version === 'string' ? manifest.version.trim() : ''
+  if (version.length === 0) return undefined
+  const digest = await fileDigest(resolved)
+  if (!digest.ok) return undefined
+  return {
+    packageName,
+    version,
+    spec,
+    path: resolve(resolved),
+    digest: digest.digest,
+    enabled: trackingEnabled(profile, packageName),
+    manifest,
+  }
+}
+
+/**
+ * All plugins from the current profile installed directly from a local `.tgz`
+ * whose name is an installer-managed `dk-dsh-*` bundle.
+ * @param {any} profile - Profile snapshot.
+ * @param {any} settings - Installer settings.
+ * @returns {Promise<any[]>} Facts in dependency declaration order.
+ */
+async function installedTrackingPackages(profile, settings) {
+  const dependencies = profile.manifest.dependencies
+  if (dependencies === null || typeof dependencies !== 'object' || Array.isArray(dependencies)) return []
+  const packages = []
+  for (const [name, spec] of Object.entries(dependencies)) {
+    if (name === INSTALLER_PACKAGE || !name.startsWith('dk-dsh-')) continue
+    if (typeof spec !== 'string' || !spec.startsWith('file:') || !/\.tgz$/i.test(spec)) continue
+    const facts = await trackingPackage(profile, name, settings)
+    if (facts !== undefined) packages.push(facts)
+  }
+  return packages
+}
+
+/** @param {any} record @param {any} current @returns {boolean} Whether the recorded local install is still present. */
+function trackingLocalMatches(record, current) {
+  const local = record?.local
+  if (local === undefined || current === undefined) return false
+  return local.spec === current.spec
+    && resolve(local.path) === resolve(current.path)
+    && local.digest === current.digest
+    && local.version === current.version
+}
+
+/** @param {unknown} value @returns {string | undefined} Safe package-relative manifest entry. */
+function trackingEntryPath(value) {
+  if (typeof value !== 'string') return undefined
+  const path = value.trim().replace(/^\.\//, '')
+  if (path.length === 0 || isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`)) return undefined
+  const normalized = normalize(path)
+  return normalized.startsWith('..') ? undefined : normalized.split(sep).join('/')
+}
+
+/** @param {unknown} value @param {Set<string>} paths @returns {void} */
+function collectExportEntries(value, paths) {
+  if (typeof value === 'string') {
+    if (!value.includes('*') && value.startsWith('./')) {
+      const entry = trackingEntryPath(value)
+      if (entry !== undefined) paths.add(entry)
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectExportEntries(item, paths)
+    return
+  }
+  if (value === null || typeof value !== 'object') return
+  for (const item of Object.values(value)) collectExportEntries(item, paths)
+}
+
+/**
+ * Manifest-declared runtime entries, falling back to npm's implicit index.js.
+ * @param {any} manifest - Package manifest.
+ * @returns {string[]} Package-relative candidates.
+ */
+function trackingEntryPaths(manifest) {
+  const paths = new Set()
+  for (const value of [manifest?.main, manifest?.module, manifest?.browser]) {
+    const entry = trackingEntryPath(value)
+    if (entry !== undefined) paths.add(entry)
+  }
+  collectExportEntries(manifest?.exports, paths)
+  if (paths.size === 0) paths.add('index.js')
+  return [...paths]
+}
+
+/**
+ * Verify that a tree or tarball listing contains one declared entry.
+ * @param {any} manifest - Package manifest.
+ * @param {(path: string) => boolean} hasFile - Exact file check.
+ * @param {(path: string) => boolean} hasDirectory - Directory prefix check.
+ * @returns {boolean} Whether an entry is present.
+ */
+function trackingEntryExists(manifest, hasFile, hasDirectory) {
+  return trackingEntryPaths(manifest).some((path) => hasFile(path) || hasDirectory(path))
+}
+
+/**
+ * Whether the profile now declares the freshly packed tarball. This is the
+ * package-saved fact; whether it is effective is verified separately.
+ * @param {any} profile @param {string} packageName @param {string} tarball
+ * @returns {Promise<boolean>} Saved state.
+ */
+async function savedTrackingPackage(profile, packageName, tarball) {
+  try {
+    const spec = dependencySpec(profile.manifest, packageName)
+    return typeof spec === 'string' && dependencyPath(spec, profile.dir) === resolve(tarball)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Resolve a user-supplied local source path and require it to be absolute.
  * @param {string} value - Path text.
@@ -728,10 +889,10 @@ function localPath(value) {
  * Operations exposed to the page.
  * @param {{ logger?: { warn?: (message: string) => void } }} ctx - Host context.
  * @param {any} store - Registry store.
- * @param {{ fetchInstaller?: typeof fetch }} [transport] - Installer check transport.
+ * @param {{ fetchInstaller?: typeof fetch, fetchGitHub?: typeof fetch }} [transport] - Network transports.
  * @returns {Record<string, any>} Operations.
  */
-export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch } = {}) {
+export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch, fetchGitHub = globalThis.fetch } = {}) {
   const busy = new Set()
   const profileDir = resolve(profileDirectory(ctx))
   let installer = { version: INSTALLER_VERSION, status: 'unchecked' }
@@ -829,6 +990,404 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
   const settle = async (repo, extra = {}) => {
     const profile = await readProfile(ctx)
     return { repo, profile: { name: profile.name, dir: profile.dir }, ...extra }
+  }
+
+  /**
+   * The page's view of tracking progress for one installed package. A local
+   * dependency that changed since registration overrides the stored check so
+   * the stale candidate is never shown or installed.
+   * @param {any | undefined} record - Stored tracking record.
+   * @param {any} current - Current local package facts.
+   * @returns {Record<string, any> | undefined} Tracking view.
+   */
+  function trackingView(record, current) {
+    if (record === undefined) return undefined
+    const localChanged = !trackingLocalMatches(record, current)
+    let lastCheck = record.lastCheck ?? { status: 'not-checked' }
+    let candidate = record.candidate
+    if (localChanged) {
+      lastCheck = { ...lastCheck, status: 'local-source-changed' }
+      candidate = undefined
+    }
+    return {
+      id: record.id,
+      repository: record.repository,
+      branch: record.branch,
+      registeredAt: record.registeredAt,
+      lastCheck,
+      candidate,
+      lastInstall: record.lastInstall,
+      localChanged,
+      restartPending: record.lastInstall?.application === 'restart-required'
+        && record.lastInstall?.hostRun === HOST_RUN,
+    }
+  }
+
+  /** @returns {Promise<{ profile: { name: string, dir: string }, items: any[] }>} Installed plugins and their tracking records. */
+  async function trackingSnapshot() {
+    const profile = await readProfile(ctx)
+    const settings = store.settings()
+    const packages = await installedTrackingPackages(profile, settings)
+    const items = []
+    for (const current of packages) {
+      const record = store.findTracking(resolve(profile.dir), current.packageName)
+      items.push({
+        packageName: current.packageName,
+        version: current.version,
+        spec: current.spec,
+        path: current.path,
+        enabled: current.enabled,
+        suggestedRepository: githubRepository(current.manifest.repository),
+        tracking: trackingView(record, current),
+      })
+    }
+    return { profile: { name: profile.name, dir: profile.dir }, items }
+  }
+
+  /**
+   * Save a user-confirmed upstream source for an installed local-tgz bundle.
+   * This is deliberately offline: no request, dependency edit, or enable touch.
+   * @param {any} input - `packageName`, `repository` and `branch`.
+   * @returns {Promise<any>} Tracking snapshot.
+   */
+  async function trackingRegister(input) {
+    const packageName = typeof input?.packageName === 'string' ? input.packageName.trim() : ''
+    if (packageName.length === 0) throw new OperationError('invalid-request', 'packageName is required')
+    const settings = store.settings()
+    const profile = await readProfile(ctx)
+    const current = await trackingPackage(profile, packageName, settings)
+    if (current === undefined) {
+      throw new OperationError('tracking-not-installed', `${packageName} is not installed directly from a local .tgz bundle in this profile`)
+    }
+    const repository = githubRepository(input?.repository)
+    if (repository === undefined) {
+      throw new OperationError('invalid-request', 'a public GitHub repository as owner/repo is required')
+    }
+    const branch = typeof input?.branch === 'string' && input.branch.trim().length > 0 ? input.branch.trim() : 'main'
+    if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('/') || branch.endsWith('/')
+      || branch.split('/').some((part) => part === '.' || part === '..')) {
+      throw new OperationError('invalid-request', 'the branch name contains unsupported characters')
+    }
+    const profileDir = resolve(profile.dir)
+    const local = {
+      spec: current.spec,
+      path: current.path,
+      digest: current.digest,
+      version: current.version,
+      enabled: current.enabled,
+    }
+    const existing = store.findTracking(profileDir, packageName)
+    if (existing === undefined) {
+      await store.addTracking({
+        id: randomUUID(),
+        profileDir,
+        packageName,
+        repository,
+        branch,
+        registeredAt: new Date().toISOString(),
+        local,
+      })
+    } else {
+      const sourceChanged = existing.repository !== repository || existing.branch !== branch
+      const localChanged = !trackingLocalMatches(existing, current)
+      const patch = { repository, branch, local }
+      if (sourceChanged) {
+        Object.assign(patch, { candidate: undefined, lastCheck: undefined, lastInstall: undefined })
+      } else if (localChanged) {
+        patch.candidate = undefined
+        patch.lastCheck = undefined
+      }
+      await store.updateTracking(existing.id, patch)
+    }
+    return trackingSnapshot()
+  }
+
+  /**
+   * Resolve the registered branch and compare its root manifest with the local
+   * install. A failed or rate-limited request clears any earlier candidate.
+   * @param {string} packageName - Installed package.
+   * @returns {Promise<any>} Tracking snapshot.
+   */
+  async function trackingCheck(packageName) {
+    if (typeof packageName !== 'string' || packageName.trim().length === 0) {
+      throw new OperationError('invalid-request', 'packageName is required')
+    }
+    const settings = store.settings()
+    const profile = await readProfile(ctx)
+    const profileDir = resolve(profile.dir)
+    const record = store.findTracking(profileDir, packageName)
+    if (record === undefined) throw new OperationError('tracking-not-registered', packageName)
+    const current = await trackingPackage(profile, packageName, settings)
+    if (current === undefined) {
+      const fresh = store.findTracking(profileDir, packageName)
+      if (fresh?.id === record.id && fresh.repository === record.repository && fresh.branch === record.branch) {
+        await store.updateTracking(record.id, {
+          candidate: undefined,
+          lastCheck: {
+            at: new Date().toISOString(),
+            status: 'not-installed',
+            error: `${packageName} is not installed directly from a local .tgz bundle in this profile`,
+          },
+        })
+      }
+      return trackingSnapshot()
+    }
+    const localChanged = !trackingLocalMatches(record, current)
+    const timeoutMs = Math.max(15000, settings.gitTimeoutMs * 3)
+    // A check spends time on the network. Never write its result over a
+    // registration that changed the source or the confirmed local archive.
+    const stillCurrent = () => {
+      const fresh = store.findTracking(profileDir, packageName)
+      if (fresh === undefined || fresh.id !== record.id
+        || fresh.repository !== record.repository || fresh.branch !== record.branch
+        || fresh.local === undefined || record.local === undefined) return false
+      return fresh.local.spec === record.local.spec
+        && resolve(fresh.local.path) === resolve(record.local.path)
+        && fresh.local.digest === record.local.digest
+        && fresh.local.version === record.local.version
+        && fresh.local.enabled === record.local.enabled
+    }
+    try {
+      const sha = await resolveTrackingBranch(fetchGitHub, record.repository, record.branch, timeoutMs)
+      const manifest = await readTrackingManifest(fetchGitHub, record.repository, sha, timeoutMs)
+      if (manifest?.name !== packageName) {
+        throw new TrackingError('tracking-manifest-mismatch', `the root package.json declares ${manifest?.name ?? 'no package'}, expected ${packageName}`)
+      }
+      const version = typeof manifest.version === 'string' ? manifest.version.trim() : ''
+      if (version.length === 0) throw new TrackingError('tracking-version-invalid', `${packageName}@${sha} has no version`)
+      let order
+      try {
+        order = compareVersions(version, current.version)
+      } catch {
+        throw new TrackingError('tracking-version-invalid', `cannot compare ${version} with installed ${current.version}`)
+      }
+      let status
+      let candidate
+      if (localChanged) {
+        status = 'local-source-changed'
+      } else if (order > 0) {
+        status = 'update-available'
+        candidate = { sha, version }
+      } else if (order < 0) {
+        status = 'upstream-older'
+      } else if (record.lastInstall?.sha === sha) {
+        status = 'same-commit'
+      } else if (record.lastInstall?.sha !== undefined) {
+        status = 'same-version-different-commit'
+      } else {
+        status = 'same-version-unverified'
+      }
+      if (stillCurrent()) {
+        await store.updateTracking(record.id, {
+          lastCheck: { at: new Date().toISOString(), status, sha, version },
+          candidate,
+        })
+      }
+    } catch (error) {
+      if (!(error instanceof TrackingError)) throw error
+      if (stillCurrent()) {
+        const status = error.code === 'rate-limited' ? 'rate-limited' : 'check-error'
+        await store.updateTracking(record.id, {
+          candidate: undefined,
+          lastCheck: {
+            at: new Date().toISOString(),
+            status,
+            error: error.detail ?? error.message,
+            ...(error.resetAt === undefined ? {} : { rateLimitReset: error.resetAt }),
+          },
+        })
+      }
+    }
+    return trackingSnapshot()
+  }
+
+  /**
+   * Install one checked SHA from api.github.com. The branch is not resolved
+   * again, no git/raw/codeload endpoint is used, blobs are verified and cached,
+   * and the package is packed offline without lifecycle scripts.
+   * @param {string} packageName - Installed package.
+   * @param {string} sha - Candidate commit confirmed by the page.
+   * @returns {Promise<any>} Snapshot plus separate saved/effective facts.
+   */
+  async function trackingInstall(packageName, sha) {
+    if (typeof packageName !== 'string' || packageName.trim().length === 0) {
+      throw new OperationError('invalid-request', 'packageName is required')
+    }
+    if (!isFullCommit(sha)) throw new OperationError('invalid-request', 'a full commit is required')
+    const settings = store.settings()
+    const profile = await readProfile(ctx)
+    requireProfileLock(profile)
+    const profileDir = resolve(profile.dir)
+    const record = store.findTracking(profileDir, packageName)
+    if (record === undefined) throw new OperationError('tracking-not-registered', packageName)
+    const current = await trackingPackage(profile, packageName, settings)
+    if (current === undefined) {
+      await store.updateTracking(record.id, { candidate: undefined })
+      throw new OperationError('tracking-not-installed', packageName)
+    }
+    if (!trackingLocalMatches(record, current)) {
+      await store.updateTracking(record.id, { candidate: undefined })
+      throw new OperationError('tracking-local-changed', packageName)
+    }
+    if (record.candidate?.sha !== sha) throw new OperationError('tracking-check-required', sha)
+
+    const timeoutMs = Math.max(15000, settings.gitTimeoutMs * 3)
+    const blobDir = trackingCacheRoot(store.path)
+    let temporary
+    let packed
+    try {
+      const entries = await readTrackingTree(fetchGitHub, record.repository, sha, timeoutMs)
+      if (!entries.some((entry) => entry.path === 'package.json')) {
+        throw new TrackingError('tracking-manifest-mismatch', 'the commit has no root package.json')
+      }
+      await downloadTrackingBlobs(fetchGitHub, record.repository, entries, blobDir, timeoutMs)
+      temporary = await mkdtemp(join(tmpdir(), 'dki-tracking-'))
+      await materializeTrackingTree(entries, blobDir, temporary)
+      const manifestResult = await readJson(join(temporary, 'package.json'))
+      if (!manifestResult.ok) {
+        throw new TrackingError('tracking-manifest-mismatch', 'the materialized commit has no readable package.json')
+      }
+      const manifest = manifestResult.value
+      if (manifest?.name !== packageName || manifest?.version !== record.candidate.version) {
+        throw new TrackingError(
+          'tracking-manifest-mismatch',
+          `the commit declares ${manifest?.name ?? 'no package'} ${manifest?.version ?? ''}, expected ${packageName} ${record.candidate.version}`,
+        )
+      }
+      const patches = bundlePatchFiles(manifest)
+      const treePaths = new Set(entries.map((entry) => entry.path))
+      for (const patch of patches) {
+        if (!treePaths.has(patch)) throw new TrackingError('tracking-bundle-invalid', `the commit does not include ${patch}`)
+      }
+      if (!trackingEntryExists(manifest, (path) => treePaths.has(path), (path) => entries.some((entry) => entry.path.startsWith(`${path}/`)))) {
+        throw new TrackingError('tracking-entry-missing', 'the commit does not include a declared package entry')
+      }
+
+      const archiveRoot = resolve(expandHome(settings.archiveRoot))
+      const directory = await uniqueArchiveDirectory(packageName, archiveRoot)
+      packed = await packRepo(
+        { dir: temporary, buildCommand: '' },
+        settings,
+        { archiveRoot, directoryName: basename(directory) },
+        { ignoreScripts: true },
+      )
+      if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
+      if (packed.manifest?.name !== packageName || packed.manifest?.version !== record.candidate.version) {
+        throw new OperationError('manifest-mismatch', 'the packed package does not match the checked name and version')
+      }
+      const archivePatches = bundlePatchFiles(packed.manifest)
+      const listing = await listTarballEntries(packed.tarball, settings.commandTimeoutMs)
+      if (!listing.ok) throw new OperationError(listing.reason, listing.detail)
+      for (const patch of archivePatches) {
+        if (!listing.entries.has(`package/${patch.split(sep).join('/')}`)) {
+          throw new OperationError('not-bundle', `the packed archive does not include ${patch}`)
+        }
+      }
+      const archiveEntries = [...listing.entries]
+      if (!trackingEntryExists(
+        packed.manifest,
+        (path) => listing.entries.has(`package/${path.split(sep).join('/')}`),
+        (path) => archiveEntries.some((entry) => entry.startsWith(`package/${path.split(sep).join('/')}/`)),
+      )) {
+        throw new OperationError('not-bundle', 'the packed archive does not include a declared package entry')
+      }
+    } catch (error) {
+      if (error instanceof TrackingError) {
+        throw new OperationError(
+          error.code,
+          error.resetAt === undefined ? error.detail : `${error.detail}. GitHub allows requests again at ${error.resetAt}`,
+        )
+      }
+      throw error
+    } finally {
+      await removeTrackingTree(temporary)
+    }
+
+    // Packaging may take a while; the confirmed local dependency must still be
+    // the same archive before the profile is touched.
+    const beforeInstall = await readProfile(ctx)
+    requireProfileLock(beforeInstall)
+    const target = await trackingPackage(beforeInstall, packageName, settings)
+    if (!trackingLocalMatches(record, target)) {
+      await store.updateTracking(record.id, { candidate: undefined })
+      throw new OperationError('tracking-local-changed', packageName)
+    }
+    const enabled = target.enabled
+    const manager = ctx.get?.('pluginManager')
+    if (typeof manager?.installBundle !== 'function') throw new OperationError('no-plugin-manager', 'pluginManager service is not available')
+
+    let result
+    let failure
+    try {
+      result = await manager.installBundle(`file:${packed.tarball}`, {
+        enabled,
+        expected: { name: packageName, version: record.candidate.version },
+      })
+    } catch (error) {
+      failure = error
+    }
+    const after = await readProfile(ctx).catch(() => undefined)
+    const saved = after === undefined
+      ? false
+      : await savedTrackingPackage(after, packageName, packed.tarball)
+    let application = typeof result?.application === 'string' ? result.application : undefined
+    let detail
+    let effective = 'failed'
+    if (failure !== undefined) {
+      detail = String(failure?.message ?? failure).slice(-6000)
+    } else if (rejectedByManager(result)) {
+      detail = String(result?.error?.detail ?? result?.error?.code ?? result?.packageResult?.output
+        ?? result?.restartReason ?? 'the plugin manager rejected the installation').slice(-6000)
+      application ??= 'failed'
+    } else if (!saved) {
+      detail = 'the plugin manager reported success, but the new package is not saved in the profile'
+    } else {
+      try {
+        await verifyPackagedInstall(ctx, packed, [])
+        effective = application === 'restart-required' ? 'restart-required' : 'applied'
+      } catch (error) {
+        detail = String(error instanceof OperationError ? error.detail ?? error.code : error?.message ?? error).slice(-6000)
+      }
+    }
+    if (saved) {
+      const currentAfter = after === undefined ? undefined : await trackingPackage(after, packageName, settings)
+      const at = new Date().toISOString()
+      const lastInstall = {
+        at,
+        sha,
+        version: record.candidate.version,
+        tarball: packed.tarball,
+        application: application ?? 'failed',
+        ...(result?.restartReason === undefined ? {} : { restartReason: result.restartReason }),
+        hostRun: HOST_RUN,
+        saved: true,
+        enabled,
+      }
+      const patch = {
+        lastInstall,
+        candidate: undefined,
+        lastCheck: { at, status: 'same-commit', sha, version: record.candidate.version },
+      }
+      if (currentAfter !== undefined) {
+        patch.local = {
+          spec: currentAfter.spec,
+          path: currentAfter.path,
+          digest: currentAfter.digest,
+          version: currentAfter.version,
+          enabled: currentAfter.enabled,
+        }
+      }
+      await store.updateTracking(record.id, patch)
+    }
+    const snapshot = await trackingSnapshot()
+    return {
+      ...snapshot,
+      saved,
+      effective,
+      application,
+      ...(result?.restartReason === undefined ? {} : { restartReason: result.restartReason }),
+      ...(detail === undefined ? {} : { detail }),
+    }
   }
 
   /**
@@ -1004,6 +1563,22 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         repos,
         installer,
       }
+    },
+
+    async trackingList() {
+      return trackingSnapshot()
+    },
+
+    async trackingRegister(input) {
+      return trackingRegister(input)
+    },
+
+    async trackingCheck(packageName) {
+      return trackingCheck(packageName)
+    },
+
+    async trackingInstall(packageName, sha) {
+      return trackingInstall(packageName, sha)
     },
 
     async checkAll() {
@@ -1523,6 +2098,9 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     settings: mutation(operations.settings),
     install: mutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
     uninstall: mutation(operations.uninstall),
+    trackingRegister: mutation((input) => trackingRegister(input)),
+    trackingCheck: mutation((packageName) => trackingCheck(packageName)),
+    trackingInstall: exclusiveMutation((packageName, sha) => trackingInstall(packageName, sha)),
     updateAll: exclusiveMutation(async () => {
       const profile = await readProfile(ctx)
       requireProfileLock(profile)
