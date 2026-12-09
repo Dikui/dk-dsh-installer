@@ -227,6 +227,32 @@ test('batch update leaves a plugin alone when its saved spec changed', async (t)
 })
 
 // Medium regression: a restart result is current only within the host run that got it.
+test('a live mount clears the restart warning within the same host run', async (t) => {
+  const { operations, repo, manager, profile } = await bundleFixture(t)
+  const { repo: registered } = await operations.register({ url: repo })
+  const installBundle = manager.installBundle.bind(manager)
+  manager.installBundle = async (...args) => ({
+    ...await installBundle(...args), application: 'restart-required', restartReason: 'unmanaged-plugin',
+  })
+  await operations.install(registered.id)
+  assert.equal((await operations.list()).repos[0].restartPending, true)
+
+  const records = globalThis[Symbol.for('dk-dsh-installer.activations')]
+  const key = `${profile}\u0000demo-plugin`
+  records.set(key, { packageName: 'demo-plugin', kind: 'live', handle: { uid: 1, state: 0 } })
+  try {
+    const [live] = (await operations.list()).repos
+    assert.equal(live.restartPending, false)
+    assert.equal(live.activation.kind, 'live')
+    assert.equal(live.lastInstall.application, 'restart-required', 'the install fact stays honest')
+
+    records.set(key, { packageName: 'demo-plugin', kind: 'live', handle: { uid: null, state: 0 } })
+    assert.equal((await operations.list()).repos[0].restartPending, true, 'a dead mount needs the restart again')
+  } finally {
+    records.delete(key)
+  }
+})
+
 test('restart warning clears in a new host process without losing install history', async (t) => {
   const { operations, repo, manager, profile, clones } = await bundleFixture(t)
   const { repo: registered } = await operations.register({ url: repo })
@@ -237,6 +263,10 @@ test('restart warning clears in a new host process without losing install histor
 
   const installed = await operations.install(registered.id)
   assert.equal(installed.repo.restartPending, true)
+  // The activation attempt does not change the restart answer; it records why,
+  // which is what the page shows instead of a bare warning.
+  assert.equal(installed.repo.lastInstall.activation.kind, 'failed')
+  assert.equal(installed.repo.lastInstall.activation.reason, 'patch-unreadable')
   assert.equal((await operations.list()).repos[0].restartPending, true)
   const restarted = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { openStore } from ${JSON.stringify(new URL('../src/store.js', import.meta.url).href)}

@@ -37,6 +37,7 @@ import {
   readUpstreamInstaller,
 } from './installer-update.js'
 import { CERTIFICATE_REASON, isCertificateFailure } from './tls.js'
+import { activationState, attemptActivation, disposeActivation } from './activation.js'
 
 // Process start stays stable across Client refreshes and Host plugin reloads.
 const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
@@ -271,6 +272,9 @@ async function derive(repo, settings, profile) {
   const installedSpec = dependencySpec(profile.manifest, repo.packageName)
   const installed = installedSpec !== undefined
   const tracked = trackedInstall(repo, installedSpec, profile.dir)
+  // An activation is this process's attempt to mount the installed rows; it
+  // only counts while its fiber is alive, so a dead mount reads as a restart.
+  const activation = activationState(profile.dir, repo.packageName)
   const base = {
     ...repo,
     source,
@@ -281,7 +285,13 @@ async function derive(repo, settings, profile) {
     installedSpec,
     tracked,
     batchEligible: repo.packageName !== INSTALLER_PACKAGE && tracked,
-    restartPending: tracked && repo.lastInstall.application === 'restart-required' && repo.lastInstall.hostRun === HOST_RUN,
+    restartPending: tracked
+      && repo.lastInstall.application === 'restart-required'
+      && repo.lastInstall.hostRun === HOST_RUN
+      && activation?.kind !== 'live',
+    activation: activation === undefined
+      ? undefined
+      : { kind: activation.kind, reason: activation.reason, detail: activation.detail },
     installedVersion: tracked ? repo.lastInstall.version : undefined,
   }
   if (source === 'git') return deriveRemote(repo, settings, base)
@@ -1228,6 +1238,10 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         if (manager === undefined || typeof manager.installBundle !== 'function') {
           throw new OperationError('no-plugin-manager', 'pluginManager service is not available')
         }
+        // A replaced package is already part of the running composition; mounting
+        // a second copy would double-compose it, so only new installs are mounted.
+        const beforeInstall = await readProfile(ctx)
+        const replaced = dependencySpec(beforeInstall.manifest, repo.packageName) !== undefined
 
         let result
         try {
@@ -1286,6 +1300,14 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           }
         }
 
+        // The plugin manager could not hot-swap the package, which is exactly the
+        // case where a restart used to be the only answer. Try to mount it here;
+        // a deferred or failed attempt keeps the restart requirement and records
+        // why, so the page never has to guess.
+        const activation = !batch && !replaced && result.application === 'restart-required'
+          ? await attemptActivation(ctx, profile.dir, repo.packageName)
+          : undefined
+
         const lastInstall = {
           at: new Date().toISOString(),
           version: packed.manifest.version,
@@ -1296,6 +1318,17 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
           ...(prepared.commit === undefined ? {} : { commit: prepared.commit }),
           ...(prepared.digest === undefined ? {} : { digest: prepared.digest }),
           ...(prepared.dirty === undefined ? {} : { dirty: prepared.dirty }),
+          ...(activation === undefined
+            ? {}
+            : {
+                activation: {
+                  kind: activation.kind,
+                  ...(activation.reason === undefined ? {} : { reason: activation.reason }),
+                  ...(activation.detail === undefined ? {} : { detail: activation.detail }),
+                  hostRun: HOST_RUN,
+                  at: new Date().toISOString(),
+                },
+              }),
           ...(result.application === 'restart-required' ? { hostRun: HOST_RUN } : {}),
         }
         await store.update(id, {
@@ -1334,6 +1367,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         }
         await store.update(id, { lastInstall: undefined })
         const profile = await readProfile(ctx)
+        await disposeActivation(profile.dir, repo.packageName)
         const stillInstalled = dependencySpec(profile.manifest, repo.packageName) !== undefined
         return { repo: await inspect(store, store.find(id), ctx), result: installSummary(result), stillInstalled }
       } finally {

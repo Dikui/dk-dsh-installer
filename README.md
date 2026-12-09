@@ -54,6 +54,7 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
    - 点 **安装** 或 **更新**：远端来源先 `git fetch` 并切到 `origin/<branch>` 的最新提交；本地 git 来源不 fetch、不 checkout，直接使用目录当前状态；tgz 来源直接安装归档。随后按来源构建/打包并安装。
    - 想重装当前内容时，点 **重新安装**。
    - 安装前会校验来源仍是登记的包根或归档、克隆的 origin 与登记地址一致、tarball 是否包含 `dsh.bundle.patch`、安装后的 profile 依赖是否指向该 tgz，以及 `node_modules/<name>` 是否真实落在源码目录之外。
+   - 安装成功后先由 DSH 插件管理器原地应用；管理器要求重启时，安装器按插件 patch 把它直接挂载进当前进程（与插件市场相同的做法）。卡片会写清是「已生效」还是需要重启，以及重启的具体原因，不再只显示笼统的重启提示。
 4. **卸载**：卸载会调用官方 `pluginManager.removeBundle`；**移出列表**只删除登记，不卸载，也不删除克隆缓存、本地源码或归档。
 5. **设置**：归档目录、克隆缓存目录（`checkoutRoot`）、扫描目录、超时、默认构建命令、自动检测间隔、CA 文件、HTTPS 代理、跳过 TLS 校验和安装器安装源都可以在页面里修改。
 ## 网络与证书

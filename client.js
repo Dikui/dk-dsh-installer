@@ -179,6 +179,10 @@ window.__ModuleLoader__.load({
         applicationRestart: 'Restart required',
         applicationOverridden: 'Overridden',
         applicationFailed: 'Failed',
+        activationDeferred: 'Installed. This package can only be composed at startup, so a restart applies it. No reinstall needed.',
+        activationUnsupported: 'Installed. This host cannot hot-mount plugins, so a restart applies it. No reinstall needed.',
+        activationFailed: 'Installed. The hot-mount attempt did not succeed, so a restart applies it. No reinstall needed.',
+        activationStopped: 'Installed. Its live mount is gone from this run, so a restart applies it. No reinstall needed.',
         confirm: 'Confirm',
         close: 'Close',
         toastRegistered: 'Repository registered.',
@@ -369,6 +373,10 @@ window.__ModuleLoader__.load({
         applicationRestart: '需要重启后生效',
         applicationOverridden: '已被覆盖',
         applicationFailed: '失败',
+        activationDeferred: '已安装。这个插件的组合只能在启动时装载，重启后生效，无需重装。',
+        activationUnsupported: '已安装。当前宿主不支持热挂载，重启后生效，无需重装。',
+        activationFailed: '已安装。本次热挂载没有成功，重启后生效，无需重装。',
+        activationStopped: '已安装。本次运行中的热挂载已失效，重启后生效，无需重装。',
         confirm: '确认',
         close: '关闭',
         toastRegistered: '仓库已登记。',
@@ -574,6 +582,16 @@ window.__ModuleLoader__.load({
       return typeof value === 'string' ? value.slice(0, 8) : '—'
     }
 
+    // Why the page asks for a restart: the recorded install fact, narrowed by
+    // this run's activation attempt when there was one.
+    function activationNoteKey(activation) {
+      if (activation === undefined) return 'installedPending'
+      if (activation.kind === 'deferred') return 'activationDeferred'
+      if (activation.kind === 'unsupported') return 'activationUnsupported'
+      if (activation.reason === 'mount-stopped') return 'activationStopped'
+      return 'activationFailed'
+    }
+
     function applicationText(tr, application) {
       if (application === 'applied') return tr('applicationApplied')
       if (application === 'restart-required') return tr('applicationRestart')
@@ -645,6 +663,7 @@ window.__ModuleLoader__.load({
       const lastInstall = repo.lastInstall
       const lastCheck = repo.lastCheck
       const restartPending = repo.restartPending === true
+      const activation = repo.activation
       const hasUpdate = repo.flags?.hasUpdate === true
       const canInstall = repo.flags?.canInstall !== false
       const dirty = source === 'local-git' && repo.dirty === true
@@ -672,11 +691,12 @@ window.__ModuleLoader__.load({
       if (lastInstall !== undefined) {
         const parts = [`v${lastInstall.version}`, formatDate(lastInstall.at, tr)]
         if (typeof lastInstall.commit === 'string' && lastInstall.commit.length > 0) parts.push(shortCommit(lastInstall.commit))
-        if (lastInstall.application === 'restart-required') {
+        const effectiveApplication = activation?.kind === 'live' ? 'applied' : lastInstall.application
+        if (effectiveApplication === 'restart-required') {
           parts.push(tr('lastRestart'))
           if (typeof lastInstall.restartReason === 'string') parts.push(lastInstall.restartReason)
-        } else if (typeof lastInstall.application === 'string') {
-          const text = applicationText(tr, lastInstall.application)
+        } else if (typeof effectiveApplication === 'string') {
+          const text = applicationText(tr, effectiveApplication)
           if (text !== undefined) parts.push(text)
         }
         push(tr('lastInstall'), parts.filter(Boolean).join(' · '))
@@ -690,7 +710,12 @@ window.__ModuleLoader__.load({
       }
       if (dirty) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('dirtyCheck')))
       if (installedDirty) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('dirtyInstall')))
-      if (restartPending) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('installedPending')))
+      if (restartPending) {
+        notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr(activationNoteKey(activation))))
+        if (activation?.kind === 'failed' && typeof activation.detail === 'string' && activation.detail.length > 0) {
+          notes.push(h('div', { className: 'dki-note dki-note-error' }, activation.detail))
+        }
+      }
       if (installed && repo.batchEligible === false && repo.packageName !== ID && canInstall) {
         notes.push(h('div', { className: 'dki-note dki-muted' }, tr('batchUntracked')))
       }
