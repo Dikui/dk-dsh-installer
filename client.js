@@ -217,6 +217,71 @@ window.__ModuleLoader__.load({
         lastRestart: 'Restart was required',
         installedPending: 'Installed. Quit and reopen DeepSeek Harness to apply the change. No reinstall needed.',
         restartBatchHint: 'Quit and reopen DeepSeek Harness to apply pending updates. No reinstall needed.',
+        trackingTitle: 'Installed plugins · Track upstream',
+        trackingHint: 'Register a public GitHub repository for a plugin installed from a local .tgz. Saving the source is offline; checking and installing are manual.',
+        trackingEmpty: 'No dk-dsh-* plugin is installed directly from a local .tgz in this profile.',
+        trackingSuggested: 'Manifest suggestion',
+        trackingNoSuggestion: 'No GitHub repository is suggested in this archive; enter owner/repo.',
+        trackingRegisterTitle: 'Register upstream source',
+        trackingRepository: 'GitHub repository',
+        trackingRepositoryHint: 'Public GitHub only, as owner/repo. The repository in the package manifest is only a suggestion.',
+        trackingBranch: 'Branch',
+        trackingSaveSource: 'Save upstream',
+        trackingSavingSource: 'Saving…',
+        trackingChangeSource: 'Change upstream',
+        trackingCheckUpstream: 'Check upstream',
+        trackingCheckingUpstream: 'Checking…',
+        trackingInstall: 'Install confirmed commit',
+        trackingInstalling: 'Installing…',
+        trackingStatusSameVersionUnverified: 'Same version; install source is not verified',
+        trackingStatusSameCommit: 'Verified: same commit',
+        trackingStatusSameVersionDifferentCommit: 'Same version, different commit',
+        trackingStatusUpdateAvailable: 'Upstream version is newer',
+        trackingStatusUpstreamOlder: 'Upstream version is lower; no downgrade',
+        trackingStatusCheckError: 'Upstream check failed',
+        trackingStatusRateLimited: 'GitHub rate limit reached',
+        trackingStatusLocalSourceChanged: 'Local package changed; register or check again',
+        trackingStatusNotInstalled: 'Not installed from a local .tgz',
+        trackingStatusNotChecked: 'Not checked',
+        trackingInstalledVersion: 'Installed',
+        trackingUpstreamVersion: 'Upstream',
+        trackingCommit: 'Commit',
+        trackingRateLimitReset: 'Requests can resume after',
+        trackingSourceAdded: 'Upstream source saved.',
+        trackingCheckFailed: 'Upstream check failed.',
+        trackingInstallTitle: 'Install this confirmed commit?',
+        trackingInstallConfirmHint: 'Only this full commit is installed. The branch is not resolved again.',
+        trackingConfirmInstall: 'Install this commit',
+        trackingSaved: 'New package saved',
+        trackingNotSaved: 'New package not saved',
+        trackingEffectiveApplied: 'Effective now',
+        trackingEffectiveRestart: 'Saved. Restart DeepSeek Harness to apply it.',
+        trackingEffectiveFailed: 'Not effective',
+        trackingInstallFailed: 'The confirmed commit was not installed.',
+        trackingEnabled: 'Enabled',
+        trackingDisabled: 'Disabled',
+        reasonTrackingNotRegistered: 'Register this plugin’s upstream source first.',
+        reasonTrackingNotInstalled: 'The plugin is no longer installed directly from a local .tgz in this profile.',
+        reasonTrackingCheckRequired: 'Check upstream again and confirm the current commit before installing.',
+        reasonTrackingLocalChanged: 'The local installed package changed since registration or check. Register or check again.',
+        reasonTrackingManifestMismatch: 'The upstream package does not match the registered plugin name and version.',
+        reasonTrackingEntryMissing: 'The upstream commit is missing a declared package entry.',
+        reasonTrackingBundleInvalid: 'The upstream commit is missing a declared bundle patch file.',
+        reasonTrackingNetwork: 'The request to api.github.com failed.',
+        reasonTrackingTimeout: 'The request to api.github.com timed out.',
+        reasonTrackingHttp: 'GitHub rejected the request.',
+        reasonTrackingRateLimited: 'GitHub rate limit reached. Try again after the time shown.',
+        reasonRateLimited: 'GitHub rate limit reached. Try again after the time shown.',
+        reasonTrackingTooLarge: 'The upstream repository is too large for this first version.',
+        reasonTrackingTreeTruncated: 'GitHub truncated the upstream tree; this repository is too large.',
+        reasonTrackingSymlink: 'The upstream commit contains a symlink, which is not supported.',
+        reasonTrackingSubmodule: 'The upstream commit contains a submodule, which is not supported.',
+        reasonTrackingPathInvalid: 'The upstream commit contains an unsafe file path.',
+        reasonTrackingTreeInvalid: 'The upstream commit tree could not be validated.',
+        reasonTrackingChecksum: 'An upstream file did not match its commit checksum.',
+        reasonTrackingInvalidResponse: 'GitHub returned an unexpected response.',
+        reasonTrackingVersionInvalid: 'The upstream or local package version is not valid SemVer.',
+        reasonTrackingBlobMissing: 'A verified upstream file is missing from the cache; retry the install.',
         working: 'Working…',
       },
       zh: {
@@ -426,6 +491,71 @@ window.__ModuleLoader__.load({
         lastRestart: '当时需要重启',
         installedPending: '已安装。完全退出 DeepSeek Harness 再打开即可生效，无需重装。',
         restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
+        trackingTitle: '已安装插件 · 跟踪上游',
+        trackingHint: '为通过本地 .tgz 安装的插件登记公开 GitHub 仓库。保存来源不联网；检查和安装都需要手动触发。',
+        trackingEmpty: '当前 profile 中没有以本地 .tgz 直接安装的 dk-dsh-* 插件。',
+        trackingSuggested: '包清单建议',
+        trackingNoSuggestion: '归档中没有可用的 GitHub 仓库建议，请手动填写 owner/repo。',
+        trackingRegisterTitle: '登记上游来源',
+        trackingRepository: 'GitHub 仓库',
+        trackingRepositoryHint: '仅支持公开 GitHub，格式为 owner/repo。包清单里的仓库只是建议。',
+        trackingBranch: '分支',
+        trackingSaveSource: '保存上游',
+        trackingSavingSource: '保存中…',
+        trackingChangeSource: '更改上游',
+        trackingCheckUpstream: '检查上游',
+        trackingCheckingUpstream: '检查中…',
+        trackingInstall: '安装确认的提交',
+        trackingInstalling: '安装中…',
+        trackingStatusSameVersionUnverified: '版本相同，安装来源未核实',
+        trackingStatusSameCommit: '已核实：同一提交',
+        trackingStatusSameVersionDifferentCommit: '版本相同，提交不同',
+        trackingStatusUpdateAvailable: '上游版本更高',
+        trackingStatusUpstreamOlder: '上游版本更低，不提供降级',
+        trackingStatusCheckError: '上游检查失败',
+        trackingStatusRateLimited: 'GitHub 限流',
+        trackingStatusLocalSourceChanged: '本地包已变化，请重新登记或检查',
+        trackingStatusNotInstalled: '已不是本地 .tgz 安装',
+        trackingStatusNotChecked: '尚未检查',
+        trackingInstalledVersion: '已安装',
+        trackingUpstreamVersion: '上游',
+        trackingCommit: '提交',
+        trackingRateLimitReset: '恢复时间',
+        trackingSourceAdded: '上游来源已保存。',
+        trackingCheckFailed: '上游检查失败。',
+        trackingInstallTitle: '安装这个已确认的提交？',
+        trackingInstallConfirmHint: '只会安装这个完整提交，不会重新解析分支。',
+        trackingConfirmInstall: '安装该提交',
+        trackingSaved: '新包已保存',
+        trackingNotSaved: '新包未保存',
+        trackingEffectiveApplied: '已生效',
+        trackingEffectiveRestart: '已保存，完全退出并重新打开 DeepSeek Harness 后生效。',
+        trackingEffectiveFailed: '没有生效',
+        trackingInstallFailed: '确认的提交没有安装成功。',
+        trackingEnabled: '已启用',
+        trackingDisabled: '未启用',
+        reasonTrackingNotRegistered: '请先登记这个插件的上游来源。',
+        reasonTrackingNotInstalled: '当前 profile 已不再以本地 .tgz 直接安装该插件。',
+        reasonTrackingCheckRequired: '请重新检查上游并确认当前提交后再安装。',
+        reasonTrackingLocalChanged: '本地安装包在登记或检查后发生变化，请重新登记或检查。',
+        reasonTrackingManifestMismatch: '上游包与登记的插件名或版本不一致。',
+        reasonTrackingEntryMissing: '上游提交缺少声明的包入口文件。',
+        reasonTrackingBundleInvalid: '上游提交缺少声明的 bundle patch 文件。',
+        reasonTrackingNetwork: '访问 api.github.com 失败。',
+        reasonTrackingTimeout: '访问 api.github.com 超时。',
+        reasonTrackingHttp: 'GitHub 拒绝了请求。',
+        reasonTrackingRateLimited: 'GitHub 限流，请在显示的时间后重试。',
+        reasonRateLimited: 'GitHub 限流，请在显示的时间后重试。',
+        reasonTrackingTooLarge: '上游仓库对首版来说过大。',
+        reasonTrackingTreeTruncated: 'GitHub 截断了上游文件树，该仓库过大。',
+        reasonTrackingSymlink: '上游提交包含符号链接，首版不支持。',
+        reasonTrackingSubmodule: '上游提交包含子模块，首版不支持。',
+        reasonTrackingPathInvalid: '上游提交包含不安全的文件路径。',
+        reasonTrackingTreeInvalid: '无法校验上游提交的文件树。',
+        reasonTrackingChecksum: '上游文件与提交校验和不一致。',
+        reasonTrackingInvalidResponse: 'GitHub 返回了意外的响应。',
+        reasonTrackingVersionInvalid: '上游或本地包版本不是有效的 SemVer。',
+        reasonTrackingBlobMissing: '缓存中缺少已验证的上游文件，请重试安装。',
         working: '处理中…',
       },
     }
@@ -633,6 +763,24 @@ window.__ModuleLoader__.load({
     function StatusBadge({ repo, tr }) {
       const meta = STATUS_META[repo.status] ?? { key: 'statusError', tone: 'danger' }
       return h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(meta.key))
+    }
+
+    const TRACKING_STATUS_META = {
+      'not-checked': { key: 'trackingStatusNotChecked', tone: 'muted' },
+      'same-version-unverified': { key: 'trackingStatusSameVersionUnverified', tone: 'muted' },
+      'same-commit': { key: 'trackingStatusSameCommit', tone: 'update' },
+      'same-version-different-commit': { key: 'trackingStatusSameVersionDifferentCommit', tone: 'warn' },
+      'update-available': { key: 'trackingStatusUpdateAvailable', tone: 'update' },
+      'upstream-older': { key: 'trackingStatusUpstreamOlder', tone: 'muted' },
+      'check-error': { key: 'trackingStatusCheckError', tone: 'danger' },
+      'rate-limited': { key: 'trackingStatusRateLimited', tone: 'warn' },
+      'local-source-changed': { key: 'trackingStatusLocalSourceChanged', tone: 'warn' },
+      'not-installed': { key: 'trackingStatusNotInstalled', tone: 'danger' },
+    }
+
+    function trackingMeta(item) {
+      const status = item?.tracking?.lastCheck?.status ?? 'not-checked'
+      return TRACKING_STATUS_META[status] ?? TRACKING_STATUS_META['check-error']
     }
 
     function BatchStatus({ result, running, tr, reasonText }) {
@@ -848,6 +996,94 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: `dki-btn ${state.danger ? 'dki-btn-danger' : 'dki-btn-primary'}`, onClick: onConfirm }, state.label)))
     }
 
+    function TrackingCard({
+      item, tr, form, busy, saving, checking, installing,
+      onOpenForm, onCheck, onInstall, onCancel, onSubmit, setForm,
+    }) {
+      const tracking = item.tracking
+      const check = tracking?.lastCheck
+      const meta = trackingMeta(item)
+      const source = tracking === undefined
+        ? (item.suggestedRepository
+            ? `${tr('trackingSuggested')}: ${item.suggestedRepository}`
+            : tr('trackingNoSuggestion'))
+        : `${tracking.repository}@${tracking.branch}`
+      const formOpen = form !== null
+      const detail = []
+      if (check !== undefined) {
+        if (check.status === 'update-available') {
+          detail.push(h('div', { key: 'version' },
+            `${tr('trackingInstalledVersion')}: v${item.version} → ${tr('trackingUpstreamVersion')}: v${check.version}`))
+        } else if (typeof check.sha === 'string' && typeof check.version === 'string') {
+          detail.push(h('div', { key: 'version' },
+            `${tr('trackingUpstreamVersion')}: v${check.version} · ${tr('trackingCommit')}: `,
+            h('code', null, check.sha)))
+        }
+        if (typeof check.error === 'string' && check.error.length > 0) {
+          detail.push(h('div', { key: 'error', className: 'dki-note dki-note-error' }, check.error))
+        }
+        if (typeof check.rateLimitReset === 'string') {
+          detail.push(h('div', { key: 'reset', className: 'dki-note dki-note-warn' },
+            `${tr('trackingRateLimitReset')}: ${check.rateLimitReset}`))
+        }
+      }
+      if (tracking?.candidate !== undefined) {
+        detail.push(h('div', { key: 'candidate' },
+          `${tr('trackingCommit')}: `, h('code', null, tracking.candidate.sha)))
+      }
+      if (tracking?.lastInstall !== undefined) {
+        const last = tracking.lastInstall
+        const outcome = last.application === 'restart-required' ? tr('applicationRestart')
+          : last.application === 'failed' ? tr('applicationFailed')
+            : last.application === 'applied' ? tr('applicationApplied') : undefined
+        detail.push(h('div', { key: 'last-install', className: 'dki-muted' },
+          `${tr('lastInstall')}: v${last.version} · ${shortCommit(last.sha)}`,
+          outcome === undefined ? '' : ` · ${outcome}`))
+      }
+      if (tracking?.restartPending === true) {
+        detail.push(h('div', { key: 'restart', className: 'dki-note dki-note-warn' }, tr('installedPending')))
+      }
+      return h('article', { className: 'dki-card' },
+        h('div', { className: 'dki-card-head' },
+          h('div', { className: 'dki-card-title' },
+            h('span', { className: 'dki-package' }, item.packageName),
+            h('span', { className: 'dki-version' }, `v${item.version}`),
+            h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(meta.key)),
+            h('span', { className: 'dki-badge dki-badge-method' },
+              item.enabled ? tr('trackingEnabled') : tr('trackingDisabled'))),
+          h('div', { className: 'dki-actions' },
+            tracking === undefined ? null : h('button', {
+              type: 'button', className: 'dki-btn', disabled: busy,
+              onClick: () => onCheck(item.packageName),
+            }, checking ? tr('trackingCheckingUpstream') : tr('trackingCheckUpstream')),
+            tracking?.candidate === undefined ? null : h('button', {
+              type: 'button', className: 'dki-btn dki-btn-primary', disabled: busy, onClick: () => onInstall(item),
+            }, installing ? tr('trackingInstalling') : tr('trackingInstall')),
+            h('button', {
+              type: 'button', className: 'dki-btn dki-btn-ghost', disabled: busy, onClick: () => onOpenForm(item),
+            }, tracking === undefined ? tr('trackingSaveSource') : tr('trackingChangeSource')))),
+        h('div', { className: 'dki-muted' }, source),
+        detail.length > 0 ? h('div', null, detail) : null,
+        formOpen ? h('form', { className: 'dki-tracking-form', onSubmit },
+          h('div', { className: 'dki-form-grid' },
+            h(Field, { label: tr('trackingRepository'), hint: tr('trackingRepositoryHint'), wide: true },
+              h('input', {
+                className: 'dki-input', required: true, value: form.repository,
+                placeholder: 'owner/repo',
+                onChange: (event) => setForm((current) => ({ ...current, repository: event.target.value })),
+              })),
+            h(Field, { label: tr('trackingBranch') },
+              h('input', {
+                className: 'dki-input', value: form.branch,
+                onChange: (event) => setForm((current) => ({ ...current, branch: event.target.value })),
+              }))),
+          h('div', { className: 'dki-form-actions' },
+            h('button', { type: 'submit', className: 'dki-btn dki-btn-primary', disabled: busy },
+              saving ? tr('trackingSavingSource') : tr('trackingSaveSource')),
+            h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onCancel }, tr('cancel'))))
+          : null)
+    }
+
     function InstallerPanel({ tr }) {
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
@@ -874,6 +1110,10 @@ window.__ModuleLoader__.load({
       const [savingSettings, setSavingSettings] = useState(false)
       const [confirm, setConfirm] = useState(null)
       const [batchResult, setBatchResult] = useState(null)
+      const [tracking, setTracking] = useState(null)
+      const [trackingForm, setTrackingForm] = useState(null)
+      const [trackingBusy, setTrackingBusy] = useState(null)
+      const [trackingResult, setTrackingResult] = useState(null)
 
       const checkingRef = useRef(false)
       const updatingInstallerRef = useRef(false)
@@ -927,6 +1167,9 @@ window.__ModuleLoader__.load({
         setPageError(null)
         try {
           acceptData(await post('list'))
+          // Tracking is an independent view; an unavailable route must not hide
+          // the repository page.
+          setTracking(await post('tracking/list').catch(() => null))
         } catch (error) {
           setPageError(error instanceof Error ? error.message : String(error))
         } finally {
@@ -1222,6 +1465,89 @@ window.__ModuleLoader__.load({
         })
       }, [remove, tr])
 
+      const saveTrackingSource = useCallback(async (event) => {
+        event.preventDefault()
+        if (trackingForm === null) return
+        setTrackingBusy(`register:${trackingForm.packageName}`)
+        setTrackingResult(null)
+        try {
+          setTracking(await post('tracking/register', trackingForm))
+          setTrackingForm(null)
+          notify(tr('trackingSourceAdded'))
+        } catch (error) {
+          setTrackingResult({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
+        } finally {
+          setTrackingBusy(null)
+        }
+      }, [notify, post, trackingForm, tr])
+
+      const checkTracking = useCallback(async (packageName) => {
+        setTrackingBusy(`check:${packageName}`)
+        setTrackingResult(null)
+        try {
+          setTracking(await post('tracking/check', { packageName }))
+        } catch (error) {
+          setTrackingResult({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
+        } finally {
+          setTrackingBusy(null)
+        }
+      }, [post])
+
+      const installTracking = useCallback(async (item, sha) => {
+        setTrackingBusy(`install:${item.packageName}`)
+        setTrackingResult(null)
+        try {
+          const result = await post('tracking/install', { packageName: item.packageName, sha })
+          setTracking(result)
+          const effective = result.effective === 'applied' ? tr('trackingEffectiveApplied')
+            : result.effective === 'restart-required' ? tr('trackingEffectiveRestart')
+              : tr('trackingEffectiveFailed')
+          setTrackingResult({
+            tone: result.saved && result.effective !== 'failed' ? 'success' : 'error',
+            text: [
+              `${item.packageName}: ${result.saved ? tr('trackingSaved') : tr('trackingNotSaved')}`,
+              effective,
+              ...(typeof result.detail === 'string' && result.detail.length > 0 ? [result.detail] : []),
+            ].join('\n'),
+          })
+        } catch (error) {
+          setTrackingResult({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
+        } finally {
+          setTrackingBusy(null)
+        }
+      }, [post, tr])
+
+      const requestTrackingInstall = useCallback((item) => {
+        const candidate = item.tracking?.candidate
+        if (candidate === undefined) return
+        const trackingPart = item.tracking
+        setConfirm({
+          title: tr('trackingInstallTitle'),
+          body: [
+            `${item.packageName}`,
+            `${tr('trackingRepository')}: ${trackingPart.repository}@${trackingPart.branch}`,
+            `${tr('trackingInstalledVersion')}: v${item.version}`,
+            `${tr('trackingUpstreamVersion')}: v${candidate.version}`,
+            `${tr('trackingCommit')}: ${candidate.sha}`,
+            '',
+            tr('trackingInstallConfirmHint'),
+          ].join('\n'),
+          label: tr('trackingConfirmInstall'),
+          run: () => installTracking(item, candidate.sha),
+        })
+      }, [installTracking, tr])
+
+      const openTrackingForm = useCallback((item) => {
+        setTrackingForm({
+          packageName: item.packageName,
+          repository: item.tracking?.repository ?? item.suggestedRepository ?? '',
+          branch: item.tracking?.branch ?? 'main',
+        })
+        setTrackingResult(null)
+      }, [])
+
+      const trackingItems = Array.isArray(tracking?.items) ? tracking.items : []
+
       busyRef.current = busyId ?? registeringKey ?? (savingSettings ? 'settings' : null)
       const installer = data?.installer
       const candidate = installer?.candidate
@@ -1486,6 +1812,35 @@ window.__ModuleLoader__.load({
                   }, registeringKey === 'form' ? tr('registering') : tr('register')),
                   h('button', { type: 'button', className: 'dki-btn dki-btn-ghost', onClick: () => setFormOpen(false) }, tr('cancel')))))
             : null,
+
+          h('div', { className: 'dki-section-head' },
+            h('h2', null, tr('trackingTitle'), ' ',
+              h('span', { className: 'dki-section-count' }, `· ${trackingItems.length}`))),
+          h('p', { className: 'dki-muted' }, tr('trackingHint')),
+          trackingResult !== null
+            ? h('div', { role: 'status', className: `dki-notice dki-notice-${trackingResult.tone}` }, trackingResult.text)
+            : null,
+          tracking === null
+            ? null
+            : trackingItems.length === 0
+              ? h('div', { className: 'dki-empty' }, h('p', null, tr('trackingEmpty')))
+              : h('div', { className: 'dki-list' },
+                trackingItems.map((item) => h(TrackingCard, {
+                  key: item.packageName,
+                  item,
+                  tr,
+                  form: trackingForm?.packageName === item.packageName ? trackingForm : null,
+                  busy: trackingBusy !== null,
+                  saving: trackingBusy === `register:${item.packageName}`,
+                  checking: trackingBusy === `check:${item.packageName}`,
+                  installing: trackingBusy === `install:${item.packageName}`,
+                  onOpenForm: openTrackingForm,
+                  onCheck: (packageName) => { void checkTracking(packageName) },
+                  onInstall: requestTrackingInstall,
+                  onCancel: () => setTrackingForm(null),
+                  onSubmit: saveTrackingSource,
+                  setForm: setTrackingForm,
+                }))),
 
           h('div', { className: 'dki-section-head' },
             h('h2', null, tr('repos'), ' ', h('span', { className: 'dki-section-count' }, `· ${repos.length}`)),

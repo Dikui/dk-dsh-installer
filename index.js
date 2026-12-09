@@ -39,6 +39,14 @@ export function apply(ctx) {
     uninstall: (operations, body) => operations.uninstall(body.id),
     scan: (operations) => operations.scan(),
     settings: (operations, body) => operations.settings(body.settings ?? body),
+    'tracking/list': (operations) => operations.trackingList(),
+    'tracking/register': (operations, body) => operations.trackingRegister({
+      packageName: body.packageName,
+      repository: body.repository,
+      branch: body.branch,
+    }),
+    'tracking/check': (operations, body) => operations.trackingCheck(body.packageName),
+    'tracking/install': (operations, body) => operations.trackingInstall(body.packageName, body.sha),
   }
 
   for (const [name, handler] of Object.entries(handlers)) {

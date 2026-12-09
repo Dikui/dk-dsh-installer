@@ -26,6 +26,24 @@ const STATUS_VALUES = new Set([
   'error',
 ])
 
+// Tracking is independent of a registry entry: it describes where an already
+// installed `.tgz` came from, not a source the installer manages.
+export const TRACKING_STATUS_VALUES = new Set([
+  'not-checked',
+  'same-version-unverified',
+  'same-commit',
+  'same-version-different-commit',
+  'update-available',
+  'upstream-older',
+  'check-error',
+  'rate-limited',
+  'local-source-changed',
+  'not-installed',
+])
+
+const FULL_COMMIT = /^[a-f0-9]{40}$/
+const GITHUB_REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+$/
+
 // A registry entry is fetched from one of three places. Entries written before
 // the source field existed only carry a URL and keep the remote pipeline.
 const SOURCE_VALUES = new Set(['git', 'local-git', 'tgz'])
@@ -124,6 +142,98 @@ function normalizeInstall(value) {
   return Object.fromEntries(Object.entries(result).filter(([, item]) => item !== undefined))
 }
 
+/** @param {unknown} value @returns {{ spec: string, path: string, digest: string, version: string, enabled: boolean } | undefined} */
+function normalizeTrackingLocal(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const spec = text(value.spec)
+  const path = text(value.path)
+  const digest = text(value.digest)
+  const version = text(value.version)
+  if (spec === undefined || path === undefined || digest === undefined || version === undefined) return undefined
+  if (!/^[a-f0-9]{64}$/.test(digest)) return undefined
+  return { spec, path, digest, version, enabled: value.enabled === true }
+}
+
+/** @param {unknown} value @returns {Record<string, any> | undefined} */
+function normalizeTrackingCheck(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const at = text(value.at)
+  const status = text(value.status)
+  if (at === undefined || Number.isNaN(Date.parse(at)) || status === undefined || !TRACKING_STATUS_VALUES.has(status)) {
+    return undefined
+  }
+  const result = { at, status }
+  if (typeof value.sha === 'string' && FULL_COMMIT.test(value.sha)) result.sha = value.sha
+  const version = text(value.version)
+  if (version !== undefined) result.version = version
+  const error = text(value.error)
+  if (error !== undefined) result.error = error
+  const rateLimitReset = text(value.rateLimitReset)
+  if (rateLimitReset !== undefined && !Number.isNaN(Date.parse(rateLimitReset))) result.rateLimitReset = rateLimitReset
+  return result
+}
+
+/** @param {unknown} value @returns {{ sha: string, version: string } | undefined} */
+function normalizeTrackingCandidate(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  if (typeof value.sha !== 'string' || !FULL_COMMIT.test(value.sha)) return undefined
+  const version = text(value.version)
+  return version === undefined ? undefined : { sha: value.sha, version }
+}
+
+/** @param {unknown} value @returns {Record<string, any> | undefined} */
+function normalizeTrackingInstall(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const at = text(value.at)
+  const version = text(value.version)
+  if (at === undefined || Number.isNaN(Date.parse(at)) || version === undefined) return undefined
+  if (typeof value.sha !== 'string' || !FULL_COMMIT.test(value.sha)) return undefined
+  const result = {
+    at,
+    version,
+    sha: value.sha,
+    tarball: text(value.tarball),
+    application: text(value.application),
+    restartReason: text(value.restartReason),
+    hostRun: text(value.hostRun),
+    saved: typeof value.saved === 'boolean' ? value.saved : undefined,
+    enabled: typeof value.enabled === 'boolean' ? value.enabled : undefined,
+  }
+  return Object.fromEntries(Object.entries(result).filter(([, item]) => item !== undefined))
+}
+
+/**
+ * Normalize one upstream-tracking record. Records are scoped by profile and
+ * package name, so two profiles may track the same package independently.
+ * @param {unknown} input - Raw record.
+ * @returns {Record<string, any> | null} Record, or null when it cannot be used.
+ */
+export function normalizeTrackingRecord(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null
+  const id = text(input.id)
+  const profileDir = text(input.profileDir)
+  const packageName = text(input.packageName)
+  const repository = text(input.repository)
+  if (id === undefined || profileDir === undefined || packageName === undefined) return null
+  if (repository === undefined || !GITHUB_REPOSITORY.test(repository)) return null
+  const branch = text(input.branch) ?? 'main'
+  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('/') || branch.endsWith('/')
+    || branch.split('/').some((part) => part === '.' || part === '..')) return null
+  const record = {
+    id,
+    profileDir,
+    packageName,
+    repository,
+    branch,
+    registeredAt: text(input.registeredAt),
+    local: normalizeTrackingLocal(input.local),
+    lastCheck: normalizeTrackingCheck(input.lastCheck),
+    candidate: normalizeTrackingCandidate(input.candidate),
+    lastInstall: normalizeTrackingInstall(input.lastInstall),
+  }
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined))
+}
+
 // The registry is shared; a failed replacement only describes the affected profile.
 function normalizeSwitchFailures(value) {
   if (!Array.isArray(value)) return undefined
@@ -177,7 +287,7 @@ export function normalizeRepo(input) {
 /**
  * Normalize a whole registry document, dropping unusable entries and duplicates.
  * @param {unknown} input - Raw document.
- * @returns {{ version: number, settings: ReturnType<typeof normalizeSettings>, repos: Record<string, any>[] }} Registry.
+ * @returns {{ version: number, settings: ReturnType<typeof normalizeSettings>, repos: Record<string, any>[], tracking: Record<string, any>[] }} Registry.
  */
 export function normalizeRegistry(input) {
   const value = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {}
@@ -193,7 +303,18 @@ export function normalizeRegistry(input) {
       repos.push(repo)
     }
   }
-  return { version: REGISTRY_VERSION, settings: normalizeSettings(value.settings), repos }
+  const seenTracking = new Set()
+  const tracking = []
+  if (Array.isArray(value.tracking)) {
+    for (const raw of value.tracking) {
+      const record = normalizeTrackingRecord(raw)
+      const key = record === null ? '' : `${record.profileDir}\u0000${record.packageName}`
+      if (record === null || seenTracking.has(key)) continue
+      seenTracking.add(key)
+      tracking.push(record)
+    }
+  }
+  return { version: REGISTRY_VERSION, settings: normalizeSettings(value.settings), repos, tracking }
 }
 
 /**
