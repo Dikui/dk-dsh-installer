@@ -37,6 +37,7 @@ import {
   readUpstreamInstaller,
 } from './installer-update.js'
 import { CERTIFICATE_REASON, isCertificateFailure } from './tls.js'
+import { anonymousGithubAuth, createGithubAuth, publicGithubAuth } from './github-auth.js'
 import { activationState, attemptActivation, disposeActivation } from './activation.js'
 import { inspectPackage, readProfileLock } from './profile-resolution.js'
 import {
@@ -889,15 +890,39 @@ function localPath(value) {
  * Operations exposed to the page.
  * @param {{ logger?: { warn?: (message: string) => void } }} ctx - Host context.
  * @param {any} store - Registry store.
- * @param {{ fetchInstaller?: typeof fetch, fetchGitHub?: typeof fetch }} [transport] - Network transports.
+ * @param {{ fetchInstaller?: typeof fetch, fetchGitHub?: typeof fetch, githubAuth?: () => Promise<any> }} [transport] - Network transports and auth status.
  * @returns {Record<string, any>} Operations.
  */
-export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch, fetchGitHub = globalThis.fetch } = {}) {
+export function createOperations(ctx, store, {
+  fetchInstaller,
+  fetchGitHub,
+  githubAuth,
+} = {}) {
+  // Missing transports use the GitHub-aware default; an injected transport is
+  // never wrapped implicitly, so tests and embedders keep exact control.
+  if (fetchInstaller === undefined || fetchGitHub === undefined || githubAuth === undefined) {
+    const defaultAuth = createGithubAuth()
+    fetchInstaller ??= defaultAuth.fetch
+    fetchGitHub ??= defaultAuth.fetch
+    githubAuth ??= defaultAuth.status
+  }
   const busy = new Set()
   const profileDir = resolve(profileDirectory(ctx))
   let installer = { version: INSTALLER_VERSION, status: 'unchecked' }
   let lastInstall
   let checkingRepos = false
+
+  // Status never carries the token. A broken resolver reports anonymous access
+  // instead of making the page unavailable.
+  const authStatus = async () => {
+    try {
+      // Re-project through the public shape so a custom status resolver can
+      // never serialize a token or an unexpected field to the page.
+      return publicGithubAuth(await githubAuth())
+    } catch {
+      return anonymousGithubAuth()
+    }
+  }
 
   const lock = (exclusive, run) => async (...args) => {
     const state = operationLocks.get(profileDir) ?? { active: 0, exclusive: false }
@@ -1023,7 +1048,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
     }
   }
 
-  /** @returns {Promise<{ profile: { name: string, dir: string }, items: any[] }>} Installed plugins and their tracking records. */
+  /** @returns {Promise<{ profile: { name: string, dir: string }, items: any[], githubAuth: any }>} Installed plugins and their tracking records. */
   async function trackingSnapshot() {
     const profile = await readProfile(ctx)
     const settings = store.settings()
@@ -1041,7 +1066,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         tracking: trackingView(record, current),
       })
     }
-    return { profile: { name: profile.name, dir: profile.dir }, items }
+    return { profile: { name: profile.name, dir: profile.dir }, items, githubAuth: await authStatus() }
   }
 
   /**
@@ -1562,6 +1587,7 @@ export function createOperations(ctx, store, { fetchInstaller = globalThis.fetch
         settings: store.settings(),
         repos,
         installer,
+        githubAuth: await authStatus(),
       }
     },
 

@@ -1,3 +1,4 @@
+import { createGithubAuth } from './src/github-auth.js'
 import { createOperations, OperationError } from './src/operations.js'
 import { openStore } from './src/store.js'
 
@@ -13,9 +14,17 @@ const HEADER = 'x-dk-dsh-installer'
  */
 export function apply(ctx) {
   const storePromise = openStore(ctx)
+  // The token is optional and only ever attached to api.github.com. Both the
+  // API and the Installer self-update use this wrapper; arbitrary tarball URLs
+  // share fetchInstaller and pass through without credentials.
+  const githubAuth = createGithubAuth()
   const ready = storePromise.then((store) => ({
     store,
-    operations: createOperations(ctx, store),
+    operations: createOperations(ctx, store, {
+      fetchInstaller: githubAuth.fetch,
+      fetchGitHub: githubAuth.fetch,
+      githubAuth: githubAuth.status,
+    }),
   }))
   ctx.effect(() => () => {
     void storePromise.then((store) => store.close()).catch(() => {})

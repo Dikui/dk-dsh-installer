@@ -66,7 +66,7 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
    - 切换会先准备并校验 `.tgz`，再通过 DSH 插件管理器移除旧依赖、安装新包。若旧依赖记录已移除，只剩同一个开发软链接，直接安装新包，不再卸载。不会删除源码目录。安装器核对依赖声明、该插件的锁文件记录、实际解析位置、包名和版本后才记录成功。卸载失败不会继续安装；若打包安装未完成，卡片会显示当前状态和可用的重试操作。
    - 卡片会标明是否需要完全退出并重新打开 DeepSeek Harness。若旧插件仍在运行而无法移除，请先在 DSH 的「插件」中为当前 profile 停用它，重启后再试。
 4. **卸载**：卸载会调用官方 `pluginManager.removeBundle`；**移出列表**只删除登记，不卸载，也不删除克隆缓存、本地源码或归档。
-5. **设置**：归档目录、克隆缓存目录（`checkoutRoot`）、扫描目录、超时、默认构建命令、自动检测间隔、CA 文件、HTTPS 代理、跳过 TLS 校验和安装器安装源都可以在页面里修改。
+5. **设置**：归档目录、克隆缓存目录（`checkoutRoot`）、扫描目录、超时、默认构建命令、自动检测间隔、CA 文件、HTTPS 代理、跳过 TLS 校验和安装器安装源都可以在页面里修改。设置页同时显示当前 GitHub token 状态；token 本身不经过设置页，也不会写入登记表。
 ## 网络与证书
 
 安装器只把 CA 文件、代理和跳过校验的设置传给**它自己启动的 git/npm 子进程**；不会写全局 git 配置，也不会改变 DSH 或其他程序的信任设置。
@@ -79,12 +79,24 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 
 自更新检查的 `package.json` 已改为通过 `api.github.com` 的 contents 接口读取，不再依赖 `raw.githubusercontent.com`。
 
+### GitHub token（可选）
+
+匿名访问 `api.github.com` 的配额是 60 次/小时（按出口 IP 计算）；「跟踪上游」安装一个文件较多的仓库会逐个请求 blob，很容易耗尽。可按以下优先级配置一个 token：
+
+1. `$DSH_HOME/dk-dsh-installer/github-token`（默认 `~/.dsh/dk-dsh-installer/github-token`），纯文本，只写 token；
+2. 环境变量 `DSH_INSTALLER_GITHUB_TOKEN`；
+3. 环境变量 `GITHUB_TOKEN`。
+
+文件每次请求都会重新读取，轮换 token 不需要重启 DSH。token 只会注入 `api.github.com` 的请求；`github.com`、`raw.githubusercontent.com`、任意 `.tgz` 下载地址和构建产物地址都不会收到 `Authorization`。未配置、文件不存在或值无效时静默使用匿名请求，页面会显示当前是认证配额（5,000 次/小时）还是匿名配额（60 次/小时）。token 不会写入 `registry.json`。
+
+本功能仍面向公开 GitHub 仓库；token 只用于提升 API 配额，不改变仓库可见性的支持范围。
+
 ## 环境要求
 
 - DSH `0.2.2-rc.1` 及以上、`<0.3.0`。
 - Node.js 22.19 及以上。
 - `git`、`npm`、`tar` 在 PATH 或常见 Homebrew 路径下可用。插件会主动解析这些命令的绝对路径。只有远端或本地 git 来源需要 `git`。
-- 私有仓库依赖本机已有的 git 凭据/SSH；插件不存储 token，SSH 以 `BatchMode=yes`、`ConnectTimeout=15` 非交互执行。
+- 私有仓库的 git 来源依赖本机已有的 git 凭据/SSH，SSH 以 `BatchMode=yes`、`ConnectTimeout=15` 非交互执行。GitHub API token 只从上述文件或环境变量读取，安装器不会创建或写入 token 文件。
 
 完整的[状态说明与安装流程](docs/GUIDE.md)可按需查阅。
 
@@ -94,6 +106,7 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 - 克隆缓存：`<checkoutRoot>/<仓库名>`，可随时删除；缺失时检查会提示“缓存缺失”，安装会自动重新克隆。
 - 每次远端或本地 git 安装的 tgz：`<archiveRoot>/<包名>-<时间戳>/`，默认在 `~/Documents/deepseek-harness/.plugin-packages/`。
 - 上游跟踪记录与仓库登记保存在同一个 `registry.json`，按 profile 和包名隔离；已验证的上游文件按 Git blob SHA 缓存在 `$DSH_HOME/dk-dsh-installer/tracking-cache/blobs/`。删除缓存只会让下一次安装重新下载。
+- 可选的 GitHub API token 单独放在 `$DSH_HOME/dk-dsh-installer/github-token`（纯文本），不属于登记表；也可以改用环境变量提供。
 - tgz 来源不复制归档，登记的就是该路径；移动或删除后需要重新登记。
 - 插件不会删除旧归档，方便回滚；需要时请手动清理。
 

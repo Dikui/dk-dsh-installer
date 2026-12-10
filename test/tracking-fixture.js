@@ -69,12 +69,14 @@ export function trackingCommit({ version, marker = '', extraFiles = {}, manifest
  */
 export function githubServer({ commit, rateLimit = false, failStatus = undefined, failBlobsOnce = [] } = {}) {
   const calls = []
+  const headers = []
   let current = commit
   let inflightRateLimit = rateLimit
   let inflightFailure = failStatus
   const failOnce = new Set(failBlobsOnce)
-  const fetch = async (url) => {
+  const fetch = async (url, init) => {
     calls.push(url)
+    headers.push(init?.headers)
     if (inflightRateLimit) {
       return Response.json({ message: 'API rate limit exceeded for 1.2.3.4' }, {
         status: 403,
@@ -112,6 +114,7 @@ export function githubServer({ commit, rateLimit = false, failStatus = undefined
   return {
     fetch,
     calls,
+    headers,
     get currentSha() { return current.sha },
     setCommit(next) { current = next },
     setRateLimit(value) { inflightRateLimit = value },
