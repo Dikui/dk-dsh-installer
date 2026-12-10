@@ -85,6 +85,10 @@ window.__ModuleLoader__.load({
         skipTlsVerifyWarning: 'TLS verification is off for this installer. Its git/npm traffic can be intercepted. Turn this off when the network is trusted again.',
         installerTarball: 'Installer package source (optional)',
         installerTarballHint: 'An .tgz URL or an absolute local path. Leave empty to install the checked Git commit.',
+        githubAuthFile: 'GitHub token: using the token file {reference}. Requests to api.github.com use the authenticated limit of 5,000/hour.',
+        githubAuthEnvironment: 'GitHub token: using environment variable {reference}. Requests to api.github.com use the authenticated limit of 5,000/hour.',
+        githubAuthInvalid: 'GitHub token: the configured token is not accepted. Requests to api.github.com stay anonymous at 60/hour.',
+        githubAuthAnonymous: 'GitHub token: not configured. Requests to api.github.com stay anonymous at 60/hour. Write the token to $DSH_HOME/dk-dsh-installer/github-token or set DSH_INSTALLER_GITHUB_TOKEN to raise the limit to 5,000/hour.',
         openSettings: 'Open settings',
         reasonTlsCertificate: 'TLS certificate chain verification failed. A common cause is an intermediary device rewriting TLS.',
         tlsSettingsHint: 'Check the CA file or proxy below, or explicitly skip TLS verification for this installer.',
@@ -360,6 +364,10 @@ window.__ModuleLoader__.load({
         skipTlsVerifyWarning: 'TLS 校验已关闭：安装器启动的 git/npm 流量可被中间人截获或篡改。网络恢复可信后请关闭。',
         installerTarball: '安装器安装源（可选）',
         installerTarballHint: '可填 .tgz 的 https 地址或本地绝对路径；留空则安装检查到的 Git 提交。',
+        githubAuthFile: 'GitHub token：正在使用 token 文件 {reference}。发往 api.github.com 的请求按认证配额 5,000 次/小时计算。',
+        githubAuthEnvironment: 'GitHub token：正在使用环境变量 {reference}。发往 api.github.com 的请求按认证配额 5,000 次/小时计算。',
+        githubAuthInvalid: 'GitHub token：已配置的 token 未通过校验。发往 api.github.com 的请求仍按匿名配额 60 次/小时计算。',
+        githubAuthAnonymous: 'GitHub token：未配置。发往 api.github.com 的请求按匿名配额 60 次/小时计算。可把 token 写入 $DSH_HOME/dk-dsh-installer/github-token，或设置 DSH_INSTALLER_GITHUB_TOKEN，将配额提升到 5,000 次/小时。',
         openSettings: '前往设置',
         reasonTlsCertificate: '证书链校验失败，常见原因是中间设备改写了 TLS。',
         tlsSettingsHint: '可在设置中指定 CA 文件或代理，或显式启用“跳过 TLS 校验”。',
@@ -1561,6 +1569,7 @@ window.__ModuleLoader__.load({
       const trackingUpdates = trackingItems.filter(
         (item) => item.tracking?.lastCheck?.status === 'update-available',
       ).length
+      const githubAuthNote = githubAuthText(tracking?.githubAuth ?? data?.githubAuth, tr)
 
       busyRef.current = busyId ?? registeringKey ?? (savingSettings ? 'settings' : null)
       const installer = data?.installer
@@ -1766,6 +1775,7 @@ window.__ModuleLoader__.load({
                       onChange: (event) => setSettingsDraft((current) => ({ ...current, skipTlsVerify: event.target.checked })),
                     }),
                     tr('skipTlsVerify')))),
+              githubAuthNote === null ? null : h('p', { className: 'dki-muted' }, githubAuthNote),
               settingsDraft?.skipTlsVerify === true
                 ? h('div', { className: 'dki-note dki-note-warn', role: 'alert' }, tr('skipTlsVerifyWarning'))
                 : null,
@@ -1908,6 +1918,7 @@ window.__ModuleLoader__.load({
                     : null),
                 h('span', { className: 'dki-collapse-chevron', 'aria-hidden': 'true' }, '▸')),
               h('p', { className: 'dki-muted' }, tr('trackingHint')),
+              githubAuthNote === null ? null : h('p', { className: 'dki-muted' }, githubAuthNote),
               trackingResult !== null
                 ? h('div', { role: 'status', className: `dki-notice dki-notice-${trackingResult.tone}` }, trackingResult.text)
                 : null,
@@ -1953,6 +1964,17 @@ window.__ModuleLoader__.load({
       if (typeof suggestion.checkout === 'string' && suggestion.checkout.length > 0) return suggestion.checkout
       if (typeof suggestion.tarball === 'string' && /\.tgz$/i.test(suggestion.tarball)) return suggestion.tarball
       return undefined
+    }
+
+    function githubAuthText(auth, tr) {
+      if (auth === null || typeof auth !== 'object') return null
+      if (auth.authenticated === true) {
+        const key = auth.source === 'file' ? 'githubAuthFile' : 'githubAuthEnvironment'
+        const reference = typeof auth.reference === 'string' ? auth.reference : ''
+        return tr(key).replace('{reference}', () => reference)
+      }
+      if (auth.invalid === true) return tr('githubAuthInvalid')
+      return tr('githubAuthAnonymous')
     }
 
     return {

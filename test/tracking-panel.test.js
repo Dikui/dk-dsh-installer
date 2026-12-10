@@ -15,7 +15,7 @@ function text(node) {
   return (node.children ?? []).map(text).filter(Boolean).join(' ')
 }
 
-async function renderPanel(t, { items }) {
+async function renderPanel(t, { items, githubAuth }) {
   const requests = []
   let trackingItems = items
   let render
@@ -26,7 +26,12 @@ async function renderPanel(t, { items }) {
   }
   const fetch = async (url, options) => {
     if (url.endsWith('/tracking/list')) {
-      return Response.json({ ok: true, profile: { name: 'desktop', dir: '/profiles/desktop' }, items: trackingItems })
+      return Response.json({
+        ok: true,
+        profile: { name: 'desktop', dir: '/profiles/desktop' },
+        items: trackingItems,
+        ...(githubAuth === undefined ? {} : { githubAuth }),
+      })
     }
     if (url.endsWith('/list')) {
       return Response.json({
@@ -34,6 +39,7 @@ async function renderPanel(t, { items }) {
         repos: [],
         installer: { version: '0.0.19', status: 'unchecked' },
         settings: { autoCheckMinutes: 0 },
+        ...(githubAuth === undefined ? {} : { githubAuth }),
       })
     }
     const { promise, resolve } = Promise.withResolvers()
@@ -164,6 +170,30 @@ test('a tracking check shows its failure and never presents the old commit for i
   assert.equal(requests[0].route, 'tracking/check')
   assert.deepEqual(requests[0].body, { packageName: 'dk-dsh-demo' })
   await act(async () => requests[0].respond({ ok: true, items: [failed] }))
+})
+
+test('the tracking group explains the authenticated GitHub quota when a token is configured', async (t) => {
+  const reference = '/home/example/.dsh/dk-dsh-installer/github-token'
+  const { view } = await renderPanel(t, {
+    items: [item()],
+    githubAuth: {
+      authenticated: true, source: 'file', reference,
+      anonymousLimit: 60, authenticatedLimit: 5000,
+    },
+  })
+  const details = view.root.findByType('details')
+  assert.match(text(details), /5,000\/hour/)
+  assert.match(text(details), new RegExp(reference.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+})
+
+test('the tracking group shows how to raise the anonymous GitHub quota', async (t) => {
+  const { view } = await renderPanel(t, {
+    items: [item()],
+    githubAuth: { authenticated: false, anonymousLimit: 60, authenticatedLimit: 5000 },
+  })
+  const details = view.root.findByType('details')
+  assert.match(text(details), /60\/hour/)
+  assert.match(text(details), /DSH_INSTALLER_GITHUB_TOKEN/)
 })
 
 test('the tracking group is a collapsed section under the repositories list', async (t) => {

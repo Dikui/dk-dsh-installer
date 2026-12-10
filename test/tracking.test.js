@@ -7,6 +7,7 @@ import { openStore } from '../src/store.js'
 import { createOperations } from '../src/operations.js'
 import { normalizeRegistry } from '../src/model.js'
 import { apply, ROUTE_BASE } from '../index.js'
+import { createGithubAuth } from '../src/github-auth.js'
 import { githubRepository } from '../src/tracking.js'
 import {
   PACKAGE,
@@ -52,6 +53,34 @@ test('tracking registration is offline and survives reopening without profile ch
   const listed = await reopenedOperations.trackingList()
   assert.equal(itemOf(listed).tracking.repository, REPOSITORY)
   assert.equal(itemOf(listed).enabled, false)
+})
+
+test('tracking checks attach the configured token to api.github.com requests', async (t) => {
+  const fixture = await trackingFixture(t)
+  const server = githubServer({ commit: trackingCommit({ version: '0.0.2' }) })
+  const token = 't'.repeat(40)
+  const tokenPath = join(fixture.base, 'github-token')
+  await writeFile(tokenPath, `${token}\n`)
+  const auth = createGithubAuth({ fetch: server.fetch, tokenPath, env: {} })
+  const operations = createOperations(
+    { get: (name) => (name === 'pluginManager' ? fixture.manager : undefined) },
+    fixture.store,
+    { fetchGitHub: auth.fetch, fetchInstaller: auth.fetch, githubAuth: auth.status },
+  )
+
+  await register(fixture, operations)
+  const checked = itemOf(await operations.trackingCheck(PACKAGE))
+  assert.equal(checked.tracking.lastCheck.status, 'update-available', checked.tracking.lastCheck.error)
+  assert.ok(server.calls.length >= 2)
+  for (const init of server.headers) {
+    assert.equal(new Headers(init).get('authorization'), `Bearer ${token}`)
+  }
+  const snapshot = await operations.trackingList()
+  assert.equal(snapshot.githubAuth.authenticated, true)
+  assert.equal(snapshot.githubAuth.source, 'file')
+  assert.equal(JSON.stringify(snapshot.githubAuth).includes(token), false)
+  const registryText = await readFile(join(fixture.home, 'dk-dsh-installer', 'registry.json'), 'utf8')
+  assert.equal(registryText.includes(token), false, 'the token must stay out of registry.json')
 })
 
 test('tracking records are scoped to the profile and package name', async (t) => {
