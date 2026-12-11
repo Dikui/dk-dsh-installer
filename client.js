@@ -48,8 +48,8 @@ window.__ModuleLoader__.load({
         batchDevelopmentLink: 'Update all skips development links.',
         addRepo: 'Register a repository',
         addRepoTitle: 'Register a plugin repository',
-        urlLabel: 'Git URL or local path',
-        urlHint: 'HTTPS or SSH URL, or an absolute path to a local git repository or .tgz archive. Remote sources pull the branch; local git reads its current HEAD; .tgz installs the archive directly.',
+        urlLabel: 'Git URL or local repository path',
+        urlHint: 'HTTPS or SSH URL, or an absolute path to a local git repository. Both git sources install the selected branch’s latest commit; staged, unstaged and untracked working-tree changes are never included.',
         branchLabel: 'Branch',
         buildLabel: 'Build command (optional)',
         buildHint: 'Runs during installation, before npm pack.',
@@ -63,9 +63,9 @@ window.__ModuleLoader__.load({
         scanning: 'Scanning…',
         scanTitle: 'Unregistered plugins',
         scanEmpty: 'No plugins to register.',
-        scanNoCheckout: 'No remote URL. Enter the Git URL or a local path manually.',
+        scanNoCheckout: 'No git checkout was found. Enter the Git URL or a local repository path manually.',
         scanAddHttps: 'Register with HTTPS',
-        scanRegisterLocal: 'Register local source',
+        scanRegisterLocal: 'Register local repository',
         settings: 'Settings',
         settingsTitle: 'Installer settings',
         archiveRoot: 'Tarball archive directory',
@@ -100,13 +100,13 @@ window.__ModuleLoader__.load({
         statErrors: 'Errors',
         statMissing: 'Not installed',
         emptyTitle: 'No repositories registered',
-        emptyBody: 'Enter a Git URL or local path, or scan installed plugins.',
+        emptyBody: 'Enter a Git URL or local repository path, or scan installed plugins.',
         statusCurrent: 'No update found',
         statusUpdateUnknown: 'Update status unknown',
         statusRemoteAhead: 'Remote update',
         statusNotInstalled: 'Not installed',
         statusMissing: 'Clone cache missing',
-        statusLocalAhead: 'Local git update',
+        statusLocalAhead: 'Local branch update',
         statusArchiveAhead: 'Archive update',
         statusArchiveMissing: 'Archive missing',
         statusError: 'Error',
@@ -164,35 +164,33 @@ window.__ModuleLoader__.load({
         reasonNpmUnavailable: 'npm is not available on this machine.',
         reasonCloneFailed: 'The git clone failed.',
         reasonFetchFailed: 'Fetching the remote branch failed.',
-        reasonBranchMissing: 'The remote branch could not be checked out.',
+        reasonBranchMissing: 'The selected branch no longer exists.',
         reasonCloneMismatch: 'The clone cache belongs to a different repository.',
         reasonNotFile: 'The path is not a file.',
         reasonNoRemoteUrl: 'This entry has no git URL. Register it again with its URL.',
-        reasonNoLocalPath: 'This entry has no local path. Register the directory or archive again.',
+        reasonNoLocalPath: 'This entry has no local path. Register the directory again.',
         reasonArchiveMissing: 'The registered archive is missing.',
         reasonReadFailed: 'The file could not be read.',
         reasonOperationError: 'The operation failed.',
         reasonBusy: 'Another installer operation is already running.',
         reasonTimeout: 'The command timed out.',
-        reasonTlsCertificate: 'TLS certificate chain verification failed. A common cause is an intermediary device rewriting TLS.',
         reasonInstallerSourceFailed: 'The Installer package source could not be downloaded.',
         reasonInstallerSourceInvalid: 'The Installer package source is not a valid plugin tarball.',
         reasonInstallerSourceMissing: 'The Installer package source does not exist.',
-        reasonOperationError: 'The operation failed.',
         reasonUnknown: 'The operation failed.',
         sourceGit: 'Remote git',
         sourceLocalGit: 'Local git',
         sourceTgz: 'Local archive',
         updateMethod: 'Update method',
         methodGit: 'Remote branch',
-        methodLocalGit: 'Local worktree',
+        methodLocalGit: 'Local branch',
         methodTgz: 'Local archive',
         methodGitHint: 'Fetches the remote branch, then installs that commit.',
-        methodLocalGitHint: 'Reads the current working-tree HEAD; uncommitted changes are included.',
+        methodLocalGitHint: 'Builds the selected local branch’s latest commit in a temporary snapshot; the working tree is not used.',
         methodTgzHint: 'Compares the archive digest, then installs that .tgz directly.',
         path: 'Path',
-        dirtyCheck: 'The working tree has uncommitted changes. They will be included in the next install.',
-        dirtyInstall: 'This install includes uncommitted working-tree changes.',
+        dirtyCheck: 'The working tree has uncommitted changes. They are ignored; only the selected branch’s commit is installed.',
+        dirtyInstall: 'This legacy install includes uncommitted working-tree changes.',
         archiveMissingNote: 'The registered archive is missing:',
         applicationApplied: 'Applied',
         applicationRestart: 'Restart required',
@@ -327,8 +325,8 @@ window.__ModuleLoader__.load({
         batchDevelopmentLink: '一键更新会跳过开发链接。',
         addRepo: '登记仓库',
         addRepoTitle: '登记插件仓库',
-        urlLabel: 'Git 地址或本地路径',
-        urlHint: '支持 HTTPS/SSH 地址，或本地 git 仓库、.tgz 归档的绝对路径。远端拉取分支，本地 git 读取当前 HEAD，.tgz 直接安装归档。',
+        urlLabel: 'Git 地址或本地仓库路径',
+        urlHint: '支持 HTTPS/SSH 地址，或本地 git 仓库的绝对路径。两种 Git 来源都安装所选分支的最新提交；已暂存、未暂存和未跟踪的工作区改动都不会进入安装包。',
         branchLabel: '分支',
         buildLabel: '构建命令（可选）',
         buildHint: '登记时不执行；安装时在 npm pack 前执行。',
@@ -342,9 +340,9 @@ window.__ModuleLoader__.load({
         scanning: '扫描中…',
         scanTitle: '待登记插件',
         scanEmpty: '没有待登记的插件。',
-        scanNoCheckout: '无远端地址，请手动填写 Git 地址或本地路径。',
+        scanNoCheckout: '没有找到 git 工作区，请手动填写 Git 地址或本地仓库路径。',
         scanAddHttps: '使用 HTTPS 登记',
-        scanRegisterLocal: '登记本地来源',
+        scanRegisterLocal: '登记本地仓库',
         settings: '设置',
         settingsTitle: '安装器设置',
         archiveRoot: '压缩包归档目录',
@@ -379,13 +377,13 @@ window.__ModuleLoader__.load({
         statErrors: '错误',
         statMissing: '未安装',
         emptyTitle: '还没有登记仓库',
-        emptyBody: '输入 Git 地址或本地路径，或扫描已安装插件。',
+        emptyBody: '输入 Git 地址或本地仓库路径，或扫描已安装插件。',
         statusCurrent: '未发现更新',
         statusUpdateUnknown: '更新状态未知',
         statusRemoteAhead: '远端有更新',
         statusNotInstalled: '未安装',
         statusMissing: '克隆缓存不存在',
-        statusLocalAhead: '本地 git 有更新',
+        statusLocalAhead: '本地分支有更新',
         statusArchiveAhead: '归档有更新',
         statusArchiveMissing: '归档缺失',
         statusError: '错误',
@@ -427,6 +425,7 @@ window.__ModuleLoader__.load({
         reasonMissingPath: '克隆缓存或本地路径不存在。',
         reasonNotDirectory: '该路径不是目录。',
         reasonNotGit: '该路径不是 git 仓库根目录。',
+        reasonNotFile: '该路径不是文件。',
         reasonNoManifest: '仓库根目录没有 package.json。',
         reasonNotBundle: '插件包的补丁文件校验失败。',
         reasonDuplicate: '这个包已经登记过了。',
@@ -443,35 +442,33 @@ window.__ModuleLoader__.load({
         reasonNpmUnavailable: '本机没有可用的 npm。',
         reasonCloneFailed: 'git clone 失败。',
         reasonFetchFailed: '拉取远端分支失败。',
-        reasonBranchMissing: '无法检出远端分支。',
+        reasonBranchMissing: '所选分支不存在。',
         reasonCloneMismatch: '缓存克隆指向另一个仓库。',
         reasonNotFile: '该路径不是文件。',
         reasonNoRemoteUrl: '这条记录没有 Git 地址，请用地址重新登记。',
-        reasonNoLocalPath: '这条记录没有本地路径，请重新登记目录或归档。',
+        reasonNoLocalPath: '这条记录没有本地路径，请重新登记目录。',
         reasonArchiveMissing: '登记的归档文件不存在。',
         reasonReadFailed: '无法读取该文件。',
         reasonOperationError: '操作失败。',
         reasonBusy: '安装器已有其他操作在执行。',
         reasonTimeout: '命令超时。',
-        reasonTlsCertificate: '证书链校验失败，常见原因是中间设备改写了 TLS。',
         reasonInstallerSourceFailed: '无法下载安装器安装源。',
         reasonInstallerSourceInvalid: '安装器安装源不是有效的插件包。',
         reasonInstallerSourceMissing: '安装器安装源不存在。',
-        reasonOperationError: '操作失败。',
         reasonUnknown: '操作失败。',
         sourceGit: '远端 git',
         sourceLocalGit: '本地 git',
         sourceTgz: '本地归档',
         updateMethod: '更新方式',
         methodGit: '远端分支',
-        methodLocalGit: '本地工作区',
+        methodLocalGit: '本地分支',
         methodTgz: '本地归档',
         methodGitHint: '拉取远端分支后安装该提交。',
-        methodLocalGitHint: '读取本地工作区 HEAD，未提交改动会一起安装。',
+        methodLocalGitHint: '在临时快照中构建所选本地分支的最新提交，不读取工作区。',
         methodTgzHint: '比较归档摘要后直接安装该 .tgz。',
         path: '路径',
-        dirtyCheck: '工作区有未提交改动，安装时会一并打包。',
-        dirtyInstall: '本次安装包含工作区未提交改动。',
+        dirtyCheck: '工作区有未提交改动；这些改动不会安装，只会安装所选分支的提交。',
+        dirtyInstall: '本次旧安装包含工作区未提交改动。',
         archiveMissingNote: '登记的归档已缺失：',
         applicationApplied: '已生效',
         applicationRestart: '需要重启后生效',
@@ -714,7 +711,7 @@ window.__ModuleLoader__.load({
     }
 
     // Each source updates differently; name the method instead of showing one
-    // generic "update" label for remote branches, working trees and archives.
+    // generic "update" label for remote branches, local branches and archives.
     const UPDATE_METHODS = {
       git: { key: 'methodGit', hint: 'methodGitHint', dot: 'git' },
       'local-git': { key: 'methodLocalGit', hint: 'methodLocalGitHint', dot: 'local-git' },
@@ -867,7 +864,7 @@ window.__ModuleLoader__.load({
       const switchFailure = switchFailureOf(repo)
       const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
       const meta = switchFailure ? STATUS_META.error : STATUS_META[status] ?? STATUS_META.error
-      // The update label names the method: remote commit, local HEAD or archive digest.
+      // The update label names the method: remote commit, local branch or archive digest.
       const statusKey = !switchFailure && status === 'update-available' ? AHEAD_STATUS[source] : meta.key
       const installed = repo.installed === true
       const version = repo.packageVersion ?? repo.installedVersion
@@ -895,10 +892,10 @@ window.__ModuleLoader__.load({
       push(tr('updateMethod'), tr(method.hint))
       if (typeof repo.url === 'string' && repo.url.length > 0) push(tr('remote'), repo.url)
       if (typeof repo.path === 'string' && repo.path.length > 0) push(tr('path'), repo.path)
-      if (source === 'git') {
+      if (source === 'git' || source === 'local-git') {
         if (typeof repo.branch === 'string' && repo.branch.length > 0) push(tr('branch'), repo.branch)
-        if (typeof repo.dir === 'string' && repo.dir.length > 0) push(tr('checkoutRoot'), repo.dir)
       }
+      if (source === 'git' && typeof repo.dir === 'string' && repo.dir.length > 0) push(tr('checkoutRoot'), repo.dir)
       if (typeof repo.buildCommand === 'string' && repo.buildCommand.length > 0) push(tr('buildCommand'), repo.buildCommand)
       push(tr('lastCheck'), formatDate(lastCheck?.at, tr))
       if (lastInstall !== undefined) {
@@ -913,6 +910,7 @@ window.__ModuleLoader__.load({
           if (text !== undefined) parts.push(text)
         }
         push(tr('lastInstall'), parts.filter(Boolean).join(' · '))
+        if (typeof lastInstall.commit === 'string' && lastInstall.commit.length > 0) push(tr('commit'), lastInstall.commit)
         if (typeof lastInstall.tarball === 'string') push(tr('archive'), lastInstall.tarball)
       }
 
@@ -1309,9 +1307,11 @@ window.__ModuleLoader__.load({
         }
         const buildCommand = buildChoice === 'custom' ? customBuild.trim() : buildChoice
         if (buildChoice === 'custom' && !buildCommand) return
-        // A local source has no branch: the install uses the working tree's HEAD.
+        const branch = branchValue.trim() || undefined
+        // The branch field applies to remote and local git sources alike. A
+        // local source is a repository path, never a .tgz archive.
         const local = /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(address)
-        void register(local ? { path: address, buildCommand } : { url: address, branch: branchValue, buildCommand })
+        void register(local ? { path: address, branch, buildCommand } : { url: address, branch, buildCommand })
       }, [branchValue, buildChoice, customBuild, register, tr, urlValue])
 
       const scan = useCallback(async () => {
@@ -1875,7 +1875,7 @@ window.__ModuleLoader__.load({
                           type: 'button',
                           className: 'dki-btn dki-btn-primary',
                           disabled: registeringKey !== null || scanning || mutationsBlocked,
-                          onClick: () => { void register({ path: local, buildCommand: '' }, key) },
+                          onClick: () => { void register({ path: local, branch: suggestion.branch, buildCommand: '' }, key) },
                         }, registeringKey === key ? tr('registering') : tr('scanRegisterLocal'))
                         : null)
                 })))
@@ -1930,30 +1930,32 @@ window.__ModuleLoader__.load({
                     item,
                     tr,
                     form: trackingForm?.packageName === item.packageName ? trackingForm : null,
-                    busy: trackingBusy !== null,
+                    busy: trackingBusy === `register:${item.packageName}`
+                      || trackingBusy === `check:${item.packageName}`
+                      || trackingBusy === `install:${item.packageName}`,
                     saving: trackingBusy === `register:${item.packageName}`,
                     checking: trackingBusy === `check:${item.packageName}`,
                     installing: trackingBusy === `install:${item.packageName}`,
                     onOpenForm: openTrackingForm,
-                    onCheck: (packageName) => { void checkTracking(packageName) },
+                    onCheck: checkTracking,
                     onInstall: requestTrackingInstall,
                     onCancel: () => setTrackingForm(null),
                     onSubmit: saveTrackingSource,
                     setForm: setTrackingForm,
                   })))),
 
-        confirm !== null
-          ? h(ConfirmDialog, {
-            tr,
-            state: confirm,
-            onCancel: () => setConfirm(null),
-            onConfirm: () => {
-              const action = confirm.run
-              setConfirm(null)
-              void action()
-            },
-          })
-          : null)
+          confirm !== null
+            ? h(ConfirmDialog, {
+              tr,
+              state: confirm,
+              onCancel: () => setConfirm(null),
+              onConfirm: () => {
+                const action = confirm.run
+                setConfirm(null)
+                void action()
+              },
+            })
+            : null)
     }
 
     function suggestionKey(suggestion) {
@@ -1961,9 +1963,11 @@ window.__ModuleLoader__.load({
     }
 
     function localSource(suggestion) {
-      if (typeof suggestion.checkout === 'string' && suggestion.checkout.length > 0) return suggestion.checkout
-      if (typeof suggestion.tarball === 'string' && /\.tgz$/i.test(suggestion.tarball)) return suggestion.tarball
-      return undefined
+      // Only a git checkout can be registered as a local source; a .tgz is no
+      // longer an accepted registration source.
+      return typeof suggestion.checkout === 'string' && suggestion.checkout.length > 0
+        ? suggestion.checkout
+        : undefined
     }
 
     function githubAuthText(auth, tr) {

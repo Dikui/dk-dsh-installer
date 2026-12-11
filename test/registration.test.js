@@ -44,16 +44,17 @@ async function renderPanel(t, repos = [], settings = {}, suggestionOverride) {
   const rowButton = (i) => rows()[i].findByType('button')
   const formButton = () => view.root.findByProps({ type: 'submit' })
   const urlInput = () => view.root.findByType('form').findAllByType('input')[0]
+  const branchInput = () => view.root.findByType('form').findAllByType('input')[1]
 
-  return { view, suggestions, requests, button, rows, rowButton, formButton, urlInput }
+  return { view, suggestions, requests, button, rows, rowButton, formButton, urlInput, branchInput }
 }
 
 async function openPanel(t) {
-  const { view, suggestions, requests, button, rows, rowButton, formButton, urlInput } = await renderPanel(t)
+  const { view, suggestions, requests, button, rows, rowButton, formButton, urlInput, branchInput } = await renderPanel(t)
   await act(async () => button('Register a repository').props.onClick())
   await act(async () => urlInput().props.onChange({ target: { value: 'draft' } }))
   await act(async () => button('Scan installed plugins').props.onClick())
-  return { view, suggestions, requests, rows, rowButton, formButton, urlInput }
+  return { view, suggestions, requests, rows, rowButton, formButton, urlInput, branchInput }
 }
 
 // Small spec: the compact list keeps routine technical data behind a disclosure.
@@ -67,49 +68,53 @@ function visibleText(node) {
   return (children ?? []).map(visibleText).filter(Boolean).join(' ')
 }
 
-test('a suggestion without a remote URL registers its local checkout or archive', async (t) => {
+test('a suggestion without a remote URL registers its local checkout with a branch', async (t) => {
   const suggestion = {
     packageName: 'local-plugin', spec: 'file:/tmp/local-plugin', found: false,
-    checkout: '/tmp/local-plugin', url: undefined,
+    checkout: '/tmp/local-plugin', branch: 'release', url: undefined,
   }
   const { button, rows, rowButton, requests } = await renderPanel(t, [], {}, [suggestion])
   await act(async () => button('Register a repository').props.onClick())
   await act(async () => button('Scan installed plugins').props.onClick())
   assert.equal(rows().length, 1)
   const action = rowButton(0)
-  assert.equal(visibleText(action), 'Register local source')
+  assert.equal(visibleText(action), 'Register local repository')
   await act(async () => action.props.onClick())
   assert.equal(requests[0].route, 'register')
-  assert.deepEqual({ path: requests[0].path, buildCommand: requests[0].buildCommand }, { path: '/tmp/local-plugin', buildCommand: '' })
+  assert.deepEqual(
+    { path: requests[0].path, branch: requests[0].branch, buildCommand: requests[0].buildCommand },
+    { path: '/tmp/local-plugin', branch: 'release', buildCommand: '' },
+  )
   await act(async () => requests[0].respond({ ok: true, repo: { packageName: 'local-plugin' } }))
 
-  // A .tgz found by the scan takes the same local registration path.
+  // A .tgz found by the scan is not offered as a registration source anymore.
   const archive = { packageName: 'tgz-plugin', spec: 'file:/tmp/tgz-plugin.tgz', found: false, tarball: '/tmp/tgz-plugin.tgz' }
   const second = await renderPanel(t, [], {}, [archive])
   await act(async () => second.button('Register a repository').props.onClick())
   await act(async () => second.button('Scan installed plugins').props.onClick())
-  assert.equal(visibleText(second.rowButton(0)), 'Register local source')
-  await act(async () => second.rowButton(0).props.onClick())
-  assert.equal(second.requests[0].path, '/tmp/tgz-plugin.tgz')
-  await act(async () => second.requests[0].respond({ ok: true, repo: { packageName: 'tgz-plugin' } }))
+  assert.equal(second.rows().length, 1)
+  assert.equal(second.rows()[0].findAllByType('button').length, 0)
 })
 
-test('local cards state the source and uncommitted changes', async (t) => {
+test('local cards state the selected branch and that worktree changes are ignored', async (t) => {
+  const commit = 'a'.repeat(40)
   const repo = {
     id: 'local', packageName: 'local-plugin', source: 'local-git', path: '/tmp/local-plugin',
-    packageVersion: '0.1.0', installedVersion: '0.1.0', installed: true, status: 'current', dirty: true,
+    branch: 'main', packageVersion: '0.1.0', installedVersion: '0.1.0', installed: true, status: 'current', dirty: true,
     flags: { canInstall: true },
-    lastInstall: { at: '2026-01-02T03:04:05.000Z', version: '0.1.0', commit: 'a'.repeat(40), dirty: true },
+    lastInstall: { at: '2026-01-02T03:04:05.000Z', version: '0.1.0', commit, dirty: true },
   }
   const { view } = await renderPanel(t, [repo])
   const card = view.root.findByType('article')
   const summary = visibleText(card)
-  assert.ok(summary.includes('Local worktree'), summary)
-  assert.ok(summary.includes('The working tree has uncommitted changes'), summary)
-  assert.ok(summary.includes('This install includes uncommitted working-tree changes'), summary)
+  assert.ok(summary.includes('Local branch'), summary)
+  assert.ok(summary.includes('The working tree has uncommitted changes. They are ignored'), summary)
+  assert.ok(summary.includes('This legacy install includes uncommitted working-tree changes'), summary)
   const details = card.findByType('details').children.map(visibleText).join(' ')
   assert.ok(details.includes('Local git'), details)
-  assert.match(details, /Update method.*Reads the current working-tree HEAD/)
+  assert.ok(details.includes('main'), details)
+  assert.ok(details.includes(commit), details)
+  assert.match(details, /Update method.*Builds the selected local branch/)
 })
 
 test('repository details stay available without crowding the update action', async (t) => {
@@ -192,7 +197,7 @@ test('one-click update runs even with no cached updates and reports partial resu
   const summary = visibleText(view.root.findByProps({ role: 'status' }))
   assert.match(summary, /Updated: 2/)
   assert.match(summary, /Restart required: 1/)
-  assert.match(summary, /Remote branch: 1.*Local worktree: 1/)
+  assert.match(summary, /Remote branch: 1.*Local branch: 1/)
   assert.match(summary, /Quit and reopen DeepSeek Harness.*No reinstall needed/)
   assert.match(summary, /beta-plugin \(Local archive\).*Fetching the remote branch failed/)
   assert.equal(button('Update all').props.disabled, false)
@@ -202,17 +207,17 @@ test('cards mark how each source is updated', async (t) => {
   const common = { installed: true, status: 'update-available', flags: { hasUpdate: true, canInstall: true } }
   const { view } = await renderPanel(t, [
     { ...common, id: 'remote', packageName: 'remote-plugin', source: 'git', url: 'https://example.com/remote.git', branch: 'main' },
-    { ...common, id: 'local', packageName: 'local-plugin', source: 'local-git', path: '/tmp/local-plugin' },
+    { ...common, id: 'local', packageName: 'local-plugin', source: 'local-git', path: '/tmp/local-plugin', branch: 'release' },
     { ...common, id: 'archive', packageName: 'archive-plugin', source: 'tgz', path: '/tmp/archive-plugin.tgz' },
   ])
   const cards = view.root.findAllByType('article')
   const summary = cards.map(visibleText)
   assert.match(summary[0], /Remote update.*Remote branch/)
-  assert.match(summary[1], /Local git update.*Local worktree/)
+  assert.match(summary[1], /Local branch update.*Local branch/)
   assert.match(summary[2], /Archive update.*Local archive/)
   const details = cards.map((card) => card.findByType('details').children.map(visibleText).join(' '))
   assert.match(details[0], /Update method.*Fetches the remote branch/)
-  assert.match(details[1], /Update method.*Reads the current working-tree HEAD/)
+  assert.match(details[1], /Update method.*Builds the selected local branch/)
   assert.match(details[2], /Update method.*Compares the archive digest/)
 })
 
@@ -262,9 +267,23 @@ for (const [label, expected] of [
     await change(select, option(label).props.value)
     await act(async () => form.props.onSubmit({ preventDefault() {} }))
     assert.deepEqual(requests.map((r) => r.buildCommand), [expected])
+    assert.equal(requests[0].branch, 'main')
     await act(async () => requests[0].respond({ ok: true, repo: { packageName: 'demo' } }))
   })
 }
+
+test('manual registration sends the selected branch for local git repositories too', async (t) => {
+  const { view, requests, button, urlInput, branchInput } = await renderPanel(t)
+  await act(async () => button('Register a repository').props.onClick())
+  await act(async () => urlInput().props.onChange({ target: { value: '/tmp/local-plugin' } }))
+  await act(async () => branchInput().props.onChange({ target: { value: 'release' } }))
+  await act(async () => view.root.findByType('form').props.onSubmit({ preventDefault() {} }))
+  assert.deepEqual(
+    { path: requests[0].path, branch: requests[0].branch, buildCommand: requests[0].buildCommand },
+    { path: '/tmp/local-plugin', branch: 'release', buildCommand: '' },
+  )
+  await act(async () => requests[0].respond({ ok: true, repo: { packageName: 'local-plugin' } }))
+})
 
 // Small regression: manual registration must not set any scan result to registering.
 test('manual registration can be retried without discarding scan results', async (t) => {

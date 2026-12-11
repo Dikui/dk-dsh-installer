@@ -53,6 +53,20 @@ function text(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
 }
 
+/**
+ * Normalize a selected branch without substituting another branch.
+ *
+ * Non-empty input is preserved exactly. A typo or a valid Git branch that the
+ * old regex did not cover must fail later with an explicit git/GitHub error;
+ * it must never silently become `main`. Callers that have no branch at all get
+ * `undefined`, which they may treat as "not selected" or default explicitly.
+ * @param {unknown} value - Raw branch.
+ * @returns {string | undefined} Trimmed branch, or undefined when absent.
+ */
+export function branchName(value) {
+  return text(value)
+}
+
 /** @param {unknown} value @param {boolean} fallback @returns {boolean} */
 function flag(value, fallback) {
   return typeof value === 'boolean' ? value : fallback
@@ -205,6 +219,8 @@ function normalizeTrackingInstall(value) {
 /**
  * Normalize one upstream-tracking record. Records are scoped by profile and
  * package name, so two profiles may track the same package independently.
+ * A non-empty branch is preserved even when it is unusual, so a later check
+ * fails explicitly instead of silently switching the record to another branch.
  * @param {unknown} input - Raw record.
  * @returns {Record<string, any> | null} Record, or null when it cannot be used.
  */
@@ -216,9 +232,7 @@ export function normalizeTrackingRecord(input) {
   const repository = text(input.repository)
   if (id === undefined || profileDir === undefined || packageName === undefined) return null
   if (repository === undefined || !GITHUB_REPOSITORY.test(repository)) return null
-  const branch = text(input.branch) ?? 'main'
-  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('/') || branch.endsWith('/')
-    || branch.split('/').some((part) => part === '.' || part === '..')) return null
+  const branch = branchName(input.branch) ?? 'main'
   const record = {
     id,
     profileDir,
@@ -251,10 +265,14 @@ function normalizeSwitchFailures(value) {
 
 /**
  * Normalize one registry entry. Remote entries keep their URL and branch; local
- * git and tarball entries keep an absolute `path` instead. A source is never
- * guessed from the presence of a path alone, so entries written before the
- * source field existed still read as remote entries and are not migrated into a
- * local source behind the user's back.
+ * git entries keep an absolute `path` and the branch selected at registration.
+ * Legacy local entries without a branch keep resolving the checked-out branch;
+ * tarball entries are still read for old registrations but are no longer a
+ * registration source. A source is never guessed from the presence of a path
+ * alone, so entries written before the source field existed still read as
+ * remote entries and are not migrated into a local source behind the user's
+ * back. A non-empty branch is preserved so an unsupported value is reported by
+ * the next git operation instead of being rewritten to `main`.
  * @param {unknown} input - Raw entry.
  * @returns {Record<string, any> | null} Entry, or null when it cannot be used.
  */
@@ -277,7 +295,10 @@ export function normalizeRepo(input) {
   }
   if (source === 'git') {
     repo.url = text(input.url)
-    repo.branch = text(input.branch) ?? 'main'
+    repo.branch = branchName(input.branch) ?? 'main'
+  } else if (source === 'local-git') {
+    repo.path = text(input.path)
+    repo.branch = branchName(input.branch)
   } else {
     repo.path = text(input.path)
   }

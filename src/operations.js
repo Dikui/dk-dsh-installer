@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   archiveDirectoryName,
+  branchName,
   isInside,
   normalizeSettings,
   repoFlags,
@@ -28,6 +29,7 @@ import {
   listTarballEntries,
   workingTreeDirty,
 } from './git.js'
+import { commitEntryType, commitFile, extractCommit, localBranchTip } from './local-git.js'
 import {
   compareVersions,
   INSTALLER_PACKAGE,
@@ -320,6 +322,38 @@ async function readBundle(repoPath) {
   return { manifest }
 }
 
+/**
+ * Read and validate a bundle manifest from a committed tree. Unlike readBundle,
+ * this never consults the developer's working tree, index or untracked files.
+ * @param {string} repoPath - Repository root.
+ * @param {string} commit - Full commit id.
+ * @param {number} timeout - Git timeout.
+ * @returns {Promise<{ manifest: any }>} Bundle facts.
+ */
+async function readCommitBundle(repoPath, commit, timeout) {
+  const result = await commitFile(repoPath, commit, 'package.json', timeout)
+  if (!result.ok) throw new OperationError('no-manifest', result.detail)
+  let manifest
+  try {
+    manifest = JSON.parse(result.content)
+  } catch (error) {
+    throw new OperationError('no-manifest', `${repoPath}@${commit}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new OperationError('no-manifest', `${repoPath}@${commit}: package.json is not a package manifest`)
+  }
+  const name = typeof manifest.name === 'string' ? manifest.name.trim() : ''
+  const version = typeof manifest.version === 'string' ? manifest.version.trim() : ''
+  if (name.length === 0 || version.length === 0) throw new OperationError('no-manifest', 'package name or version is missing')
+  for (const patch of bundlePatchFiles(manifest)) {
+    const type = await commitEntryType(repoPath, commit, patch.split(sep).join('/'), timeout)
+    if (type !== 'blob') {
+      throw new OperationError('not-bundle', `${name} declares ${patch}, but the file is missing or not a file in ${commit}`)
+    }
+  }
+  return { manifest }
+}
+
 /** @param {number} timeout @param {Record<string, any>} [settings] @returns {Promise<any>} Git availability. */
 async function requireGit(timeout, settings) {
   const result = await git(['--version'], { timeout, transport: settings })
@@ -463,8 +497,9 @@ async function deriveRemote(repo, settings, base) {
 }
 
 /**
- * Derive status for a local git working tree. The checkout is only read: HEAD
- * and the worktree state are compared with the recorded install.
+ * Derive status for a local git entry from the selected branch's tip. The
+ * checkout, index and untracked files are only inspected for the informational
+ * dirty flag; they never define the installed source.
  * @param {any} repo - Registry entry.
  * @param {any} settings - Settings.
  * @param {any} base - Shared facts.
@@ -478,9 +513,16 @@ async function deriveLocalGit(repo, settings, base) {
   const info = await checkoutInfo(repo.path, settings.gitTimeoutMs, undefined, settings)
   if (!info.ok) return errorEntry(base, info.reason, info.detail)
 
+  const branch = branchName(repo.branch) ?? (info.branch !== 'HEAD' ? branchName(info.branch) : undefined)
+  if (branch === undefined) {
+    return errorEntry(base, 'branch-missing', 'no local branch is selected; register the repository again with a branch')
+  }
+  const tip = await localBranchTip(repo.path, branch, settings.gitTimeoutMs)
+  if (!tip.ok) return errorEntry(base, 'branch-missing', tip.detail)
+
   let manifest
   try {
-    manifest = (await readBundle(repo.path)).manifest
+    manifest = (await readCommitBundle(repo.path, tip.commit, settings.gitTimeoutMs)).manifest
   } catch (error) {
     return errorEntry(
       base,
@@ -489,17 +531,18 @@ async function deriveLocalGit(repo, settings, base) {
     )
   }
   if (manifest.name !== repo.packageName) {
-    return errorEntry(base, 'manifest-mismatch', `${repo.path}/package.json declares ${manifest.name}, expected ${repo.packageName}`)
+    return errorEntry(base, 'manifest-mismatch', `${repo.path}@${branch} declares ${manifest.name}, expected ${repo.packageName}`)
   }
 
   const dirtyResult = await workingTreeDirty(repo.path, settings.gitTimeoutMs)
   const dirty = dirtyResult.ok ? dirtyResult.dirty : undefined
   const updateKnown = tracked
-  const updateAvailable = updateKnown && repo.lastInstall.commit !== info.commit
+  const updateAvailable = updateKnown && repo.lastInstall.commit !== tip.commit
   return {
     ...base,
-    commit: info.commit,
-    branch: info.branch,
+    ...info,
+    commit: tip.commit,
+    branch,
     dirty,
     packageVersion: manifest.version,
     updateAvailable,
@@ -1088,11 +1131,7 @@ export function createOperations(ctx, store, {
     if (repository === undefined) {
       throw new OperationError('invalid-request', 'a public GitHub repository as owner/repo is required')
     }
-    const branch = typeof input?.branch === 'string' && input.branch.trim().length > 0 ? input.branch.trim() : 'main'
-    if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('/') || branch.endsWith('/')
-      || branch.split('/').some((part) => part === '.' || part === '..')) {
-      throw new OperationError('invalid-request', 'the branch name contains unsupported characters')
-    }
+    const branch = branchName(input?.branch) ?? 'main'
     const profileDir = resolve(profile.dir)
     const local = {
       spec: current.spec,
@@ -1416,9 +1455,10 @@ export function createOperations(ctx, store, {
   }
 
   /**
-   * Register a remote URL, a local git working tree, or an existing .tgz.
-   * Remote entries keep the URL as their only source; local entries store an
-   * absolute, realpath-resolved filesystem path instead.
+   * Register a remote URL or a local git working tree. Remote entries keep the
+   * URL and selected branch; local entries keep an absolute, realpath-resolved
+   * path and the selected local branch. Existing tarball entries remain
+   * readable, but a tarball is no longer a registration source.
    * @param {any} input - Registration request.
    * @returns {Promise<any>} Registered entry.
    */
@@ -1427,10 +1467,13 @@ export function createOperations(ctx, store, {
     const rawPath = typeof input.path === 'string' ? input.path.trim() : ''
     const rawUrl = typeof input.url === 'string' ? input.url.trim() : ''
     const requested = typeof input.source === 'string' ? input.source : undefined
+    if (requested === 'tgz') {
+      throw new OperationError('invalid-request', 'a .tgz archive is not a registration source; register a git repository instead')
+    }
     let source
-    if (requested === 'local-git' || requested === 'tgz') source = requested
+    if (requested === 'local-git') source = 'local-git'
     else if (requested === 'git') source = 'git'
-    else if (rawPath.length > 0) source = /\.tgz$/i.test(rawPath) ? 'tgz' : 'local-git'
+    else if (rawPath.length > 0) source = 'local-git'
     else source = 'git'
     const buildCommand = typeof input.buildCommand === 'string' ? input.buildCommand.trim() : ''
 
@@ -1440,8 +1483,11 @@ export function createOperations(ctx, store, {
         throw new OperationError('invalid-request', 'a git URL or an absolute local path is required')
       }
       const urlValue = rawUrl
-      const branch = typeof input.branch === 'string' && input.branch.trim().length > 0 ? input.branch.trim() : 'main'
-      if (!/^[A-Za-z0-9._/-]+$/.test(branch)) {
+      const requestedBranch = typeof input.branch === 'string' && input.branch.trim().length > 0
+        ? input.branch.trim()
+        : 'main'
+      const branch = branchName(requestedBranch)
+      if (branch === undefined) {
         throw new OperationError('invalid-request', 'the branch name contains unsupported characters')
       }
 
@@ -1505,47 +1551,23 @@ export function createOperations(ctx, store, {
       )
     }
 
-    if (source === 'tgz') {
-      if (!/\.tgz$/i.test(resolved)) {
-        throw new OperationError('invalid-request', 'a local archive must be a .tgz file')
-      }
-      let fileInfo
-      try {
-        fileInfo = await stat(resolved)
-      } catch {
-        throw new OperationError('missing-path', resolved)
-      }
-      if (!fileInfo.isFile()) throw new OperationError('invalid-request', 'a local archive must be a .tgz file')
-      const manifestResult = await readTarballManifest(resolved, settings.commandTimeoutMs)
-      if (!manifestResult.ok) throw new OperationError(manifestResult.reason, manifestResult.detail)
-      const manifest = manifestResult.manifest
-      const packageName = typeof manifest?.name === 'string' ? manifest.name.trim() : ''
-      const version = typeof manifest?.version === 'string' ? manifest.version.trim() : ''
-      if (packageName.length === 0 || version.length === 0) {
-        throw new OperationError('no-manifest', 'the archive has no package name or version')
-      }
-      bundlePatchFiles(manifest)
-      const duplicate = store.repos().find((repo) => repo.packageName === packageName)
-      if (duplicate !== undefined) {
-        throw new OperationError('duplicate', `${packageName} is already registered (${entryLabel(duplicate)})`)
-      }
-      const repo = {
-        id: randomUUID(),
-        packageName,
-        name: manifest.name,
-        source: 'tgz',
-        path: resolved,
-        buildCommand: '',
-        addedAt: new Date().toISOString(),
-      }
-      await store.add(repo)
-      return settle(await inspect(store, repo, ctx), { cloned: false })
-    }
-
     await requireGit(settings.gitTimeoutMs, settings)
     const info = await checkoutInfo(resolved, settings.gitTimeoutMs, undefined, settings)
     if (!info.ok) throw new OperationError(info.reason, info.detail)
-    const bundle = await readBundle(resolved)
+    const requestedBranch = typeof input.branch === 'string' && input.branch.trim().length > 0
+      ? input.branch.trim()
+      : ''
+    if (requestedBranch.length > 0 && branchName(requestedBranch) === undefined) {
+      throw new OperationError('invalid-request', 'the branch name contains unsupported characters')
+    }
+    const branch = branchName(requestedBranch)
+      ?? (info.branch !== 'HEAD' ? branchName(info.branch) : undefined)
+    if (branch === undefined) {
+      throw new OperationError('branch-missing', 'select an existing local branch before registering this repository')
+    }
+    const tip = await localBranchTip(resolved, branch, settings.gitTimeoutMs)
+    if (!tip.ok) throw new OperationError('branch-missing', tip.detail)
+    const bundle = await readCommitBundle(resolved, tip.commit, settings.gitTimeoutMs)
     const duplicate = store.repos().find((repo) => repo.packageName === bundle.manifest.name)
     if (duplicate !== undefined) {
       throw new OperationError('duplicate', `${bundle.manifest.name} is already registered (${entryLabel(duplicate)})`)
@@ -1556,6 +1578,7 @@ export function createOperations(ctx, store, {
       name: bundle.manifest.name,
       source: 'local-git',
       path: resolved,
+      branch,
       buildCommand,
       addedAt: new Date().toISOString(),
     }
@@ -1613,7 +1636,8 @@ export function createOperations(ctx, store, {
       if (entries.some((entry) => sourceOf(entry) !== 'tgz')) await requireGit(settings.gitTimeoutMs, settings)
       // Only remote entries fetch. Entries that share a clone directory must not
       // fetch into it at the same time, so group by directory and keep each
-      // group sequential; local git entries and tarballs are inspected directly.
+      // group sequential; local git entries are compared with their selected
+      // branch tip and tarballs by archive digest.
       const groups = new Map()
       for (const [index, current] of entries.entries()) {
         if (sourceOf(current) !== 'git') continue
@@ -1655,8 +1679,8 @@ export function createOperations(ctx, store, {
           }),
         }
         try {
-          // Local sources never fetch: inspecting them compares HEAD or the
-          // archive digest against the recorded install.
+          // Local sources never fetch: inspecting them compares the selected
+          // branch commit or the archive digest against the recorded install.
           repo = await inspect(store, { ...current, lastCheck }, ctx)
         } catch (error) {
           repo = {
@@ -1667,6 +1691,9 @@ export function createOperations(ctx, store, {
           }
         }
         if (fetchError !== undefined) repo.fetchError = fetchError
+        if (source === 'local-git' && repo.error === 'branch-missing') {
+          lastCheck.error = repo.errorDetail ?? 'the selected local branch no longer exists'
+        }
         lastCheck.hasUpdate = repo.updateAvailable === true
         if (source === 'local-git' && typeof repo.dirty === 'boolean') lastCheck.dirty = repo.dirty
         await store.update(current.id, { lastCheck })
@@ -1844,36 +1871,41 @@ export function createOperations(ctx, store, {
           if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
           prepared = { packed, commit, sourceDir: dir }
         } else if (source === 'local-git') {
-          // No fetch and no checkout: a local source installs the current HEAD
-          // and working tree of the registered directory as-is.
+          // The local source is a snapshot of the selected branch's latest
+          // commit. Nothing is fetched, checked out or cleaned in the
+          // developer's repository: staged, unstaged and untracked files stay
+          // exactly as they are and never enter the package.
           const info = await checkoutInfo(repo.path, settings.gitTimeoutMs, undefined, settings)
           if (!info.ok) throw new OperationError(info.reason, info.detail)
-          const bundle = await readBundle(repo.path)
-          if (bundle.manifest.name !== repo.packageName) {
-            throw new OperationError('manifest-mismatch', `${repo.path}/package.json declares ${bundle.manifest.name}, expected ${repo.packageName}`)
+          const branch = branchName(repo.branch)
+            ?? (info.branch !== 'HEAD' ? branchName(info.branch) : undefined)
+          if (branch === undefined) {
+            throw new OperationError('branch-missing', 'no local branch is selected; register the repository again with a branch')
           }
-          const commit = info.commit
-          const dirtyResult = await workingTreeDirty(repo.path, settings.gitTimeoutMs)
-          const dirty = dirtyResult.ok ? dirtyResult.dirty : undefined
+          const tip = await localBranchTip(repo.path, branch, settings.gitTimeoutMs)
+          if (!tip.ok) throw new OperationError('branch-missing', tip.detail)
+          const commit = tip.commit
           if (batch) {
             const hasUpdate = repo.lastInstall.commit !== commit
-            await store.update(id, {
-              lastCheck: {
-                at: new Date().toISOString(),
-                hasUpdate,
-                ...(dirty === undefined ? {} : { dirty }),
-              },
-            })
+            await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
             if (!hasUpdate) return { status: 'current' }
+          }
+          temporaryCheckout = await mkdtemp(join(tmpdir(), 'dki-local-'))
+          const snapshotDir = join(temporaryCheckout, 'checkout')
+          const extracted = await extractCommit(repo.path, commit, snapshotDir, settings.commandTimeoutMs)
+          if (!extracted.ok) throw new OperationError(extracted.reason, extracted.detail)
+          const bundle = await readBundle(snapshotDir)
+          if (bundle.manifest.name !== repo.packageName) {
+            throw new OperationError('manifest-mismatch', `${repo.path}@${branch} declares ${bundle.manifest.name}, expected ${repo.packageName}`)
           }
           const archiveRoot = resolve(expandHome(settings.archiveRoot))
           const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
-          const packed = await packRepo({ dir: repo.path, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
+          const packed = await packRepo({ dir: snapshotDir, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
           if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
-          prepared = { packed, commit, dirty, sourceDir: repo.path }
+          prepared = { packed, commit, sourceDir: undefined }
         } else {
-          // A registered .tgz is installed directly: no fetch, checkout, build,
-          // or pack step, and the archive itself is the installed source.
+          // A legacy registered .tgz is installed directly: no fetch, checkout,
+          // build, or pack step, and the archive itself is the installed source.
           const resolved = await realpath(repo.path).catch(() => {
             throw new OperationError('missing-path', `${repo.path} does not exist`)
           })
@@ -2012,7 +2044,6 @@ export function createOperations(ctx, store, {
           restartReason: restartReason ?? result.restartReason,
           ...(prepared.commit === undefined ? {} : { commit: prepared.commit }),
           ...(prepared.digest === undefined ? {} : { digest: prepared.digest }),
-          ...(prepared.dirty === undefined ? {} : { dirty: prepared.dirty }),
           ...(activation === undefined
             ? {}
             : {
@@ -2087,16 +2118,19 @@ export function createOperations(ctx, store, {
           roots: settings.scanRoots.map((root) => resolve(expandHome(root))),
           timeout: settings.gitTimeoutMs,
         })
-        const origin = checkout === undefined ? undefined : (await checkoutInfo(checkout, settings.gitTimeoutMs)).remote
+        const facts = checkout === undefined ? undefined : await checkoutInfo(checkout, settings.gitTimeoutMs)
+        const origin = facts?.remote
         const url = scanRegistrationUrl(origin || manifest?.repository?.url || manifest?.repository)
-        // `checkout` and `tarball` are local sources the page can register
-        // directly; `found` still means a remote URL was found.
+        // `checkout` is a local git source the page can register directly and
+        // `branch` preselects the branch currently checked out. `tarball` is
+        // kept only as legacy scan information; registering an archive is gone.
         suggestions.push({
           packageName,
           version: typeof manifest.version === 'string' ? manifest.version : undefined,
           spec,
           tarball: target?.endsWith('.tgz') ? target : undefined,
           checkout,
+          branch: facts?.ok && facts.branch !== 'HEAD' ? facts.branch : undefined,
           url,
           found: url !== undefined,
         })
