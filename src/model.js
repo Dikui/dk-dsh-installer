@@ -43,7 +43,6 @@ export const TRACKING_STATUS_VALUES = new Set([
 
 const FULL_COMMIT = /^[a-f0-9]{40}$/
 const GITHUB_REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+$/
-const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/
 
 // A registry entry is fetched from one of three places. Entries written before
 // the source field existed only carry a URL and keep the remote pipeline.
@@ -55,17 +54,17 @@ function text(value) {
 }
 
 /**
- * Keep only a branch name that is safe to pass to git as a fully qualified ref.
+ * Normalize a selected branch without substituting another branch.
+ *
+ * Non-empty input is preserved exactly. A typo or a valid Git branch that the
+ * old regex did not cover must fail later with an explicit git/GitHub error;
+ * it must never silently become `main`. Callers that have no branch at all get
+ * `undefined`, which they may treat as "not selected" or default explicitly.
  * @param {unknown} value - Raw branch.
- * @returns {string | undefined} Usable branch name.
+ * @returns {string | undefined} Trimmed branch, or undefined when absent.
  */
 export function branchName(value) {
-  const branch = text(value)
-  if (branch === undefined || !BRANCH_NAME.test(branch)) return undefined
-  if (branch.startsWith('/') || branch.endsWith('/') || branch.startsWith('-')) return undefined
-  return branch.split('/').some((part) => part.length === 0 || part === '.' || part === '..')
-    ? undefined
-    : branch
+  return text(value)
 }
 
 /** @param {unknown} value @param {boolean} fallback @returns {boolean} */
@@ -220,6 +219,8 @@ function normalizeTrackingInstall(value) {
 /**
  * Normalize one upstream-tracking record. Records are scoped by profile and
  * package name, so two profiles may track the same package independently.
+ * A non-empty branch is preserved even when it is unusual, so a later check
+ * fails explicitly instead of silently switching the record to another branch.
  * @param {unknown} input - Raw record.
  * @returns {Record<string, any> | null} Record, or null when it cannot be used.
  */
@@ -270,7 +271,8 @@ function normalizeSwitchFailures(value) {
  * registration source. A source is never guessed from the presence of a path
  * alone, so entries written before the source field existed still read as
  * remote entries and are not migrated into a local source behind the user's
- * back.
+ * back. A non-empty branch is preserved so an unsupported value is reported by
+ * the next git operation instead of being rewritten to `main`.
  * @param {unknown} input - Raw entry.
  * @returns {Record<string, any> | null} Entry, or null when it cannot be used.
  */

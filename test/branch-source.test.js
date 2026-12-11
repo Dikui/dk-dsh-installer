@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openStore } from '../src/store.js'
 import { createOperations } from '../src/operations.js'
-import { branchName, normalizeRepo } from '../src/model.js'
+import { branchName, normalizeRepo, normalizeTrackingRecord } from '../src/model.js'
 
 function git(repo, ...args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 20000 }).trim()
@@ -104,18 +104,35 @@ async function remoteFixture(t) {
   return { operations, calls, source, archive, clones }
 }
 
-test('branch names are validated for both git sources', () => {
+// A non-empty branch selection must never be silently replaced by another
+// branch, including valid Git names outside the old restricted character set.
+test('branch selections preserve non-empty input instead of falling back to main', () => {
   assert.equal(branchName('release'), 'release')
   assert.equal(branchName('release/1.x'), 'release/1.x')
-  assert.equal(branchName('-danger'), undefined)
-  assert.equal(branchName('bad branch'), undefined)
-  assert.equal(branchName('../escape'), undefined)
-  assert.equal(normalizeRepo({
-    id: 'a', packageName: 'pkg-a', source: 'local-git', path: '/tmp/a', branch: 'release',
-  }).branch, 'release')
-  assert.equal(normalizeRepo({
-    id: 'b', packageName: 'pkg-b', source: 'local-git', path: '/tmp/b', branch: '-bad',
-  }).branch, undefined)
+  assert.equal(branchName('release@2024'), 'release@2024')
+  assert.equal(branchName('bad branch'), 'bad branch')
+  assert.equal(branchName('-danger'), '-danger')
+  assert.equal(branchName('   '), undefined)
+
+  const remote = normalizeRepo({
+    id: 'a', packageName: 'pkg-a', source: 'git', url: 'https://example.com/a.git', branch: 'release@2024',
+  })
+  assert.equal(remote.branch, 'release@2024')
+  assert.notEqual(remote.branch, 'main')
+
+  const local = normalizeRepo({
+    id: 'b', packageName: 'pkg-b', source: 'local-git', path: '/tmp/b', branch: 'release@2024',
+  })
+  assert.equal(local.branch, 'release@2024')
+
+  const tracking = normalizeTrackingRecord({
+    id: 'c', profileDir: '/p', packageName: 'pkg-c', repository: 'acme/pkg-c', branch: 'release@2024',
+  })
+  assert.equal(tracking.branch, 'release@2024')
+  assert.notEqual(tracking.branch, 'main')
+  assert.equal(normalizeTrackingRecord({
+    id: 'd', profileDir: '/p', packageName: 'pkg-d', repository: 'acme/pkg-d',
+  }).branch, 'main')
 })
 
 // Medium spec: a remote entry stays on its registered branch; commits on the
@@ -162,4 +179,18 @@ test('remote git installs and updates only the selected release branch', async (
   assert.ok(missing.repos[0].lastCheck.error)
   await assert.rejects(operations.install(registered.repo.id), (error) =>
     error.code === 'fetch-failed' || error.code === 'branch-missing')
+})
+
+test('a valid Git branch outside the old character set installs from that branch', async (t) => {
+  const { operations, source } = await remoteFixture(t)
+  git(source, 'branch', 'release@2024')
+  git(source, 'checkout', '-q', 'release@2024')
+  const commit = await commitVersion(source, '0.0.5')
+  git(source, 'checkout', '-q', 'main')
+
+  const registered = await operations.register({ url: source, branch: 'release@2024' })
+  assert.equal(registered.repo.branch, 'release@2024')
+  const installed = await operations.install(registered.repo.id)
+  assert.equal(installed.install.version, '0.0.5')
+  assert.equal(installed.install.commit, commit)
 })
