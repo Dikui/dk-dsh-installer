@@ -411,12 +411,22 @@ test('a removal error after the dependency disappeared stops the switch and leav
 
 test('retry removes its own incomplete archive before re-adding the same tarball', async (t) => {
   const fixture = await bundleFixture(t)
-  const { operations, manager, calls, profile } = fixture
+  const { operations, manager, calls, profile, store } = fixture
   const { repo: gitSource } = await operations.register({ url: fixture.repo })
   const { install } = await operations.install(gitSource.id)
   await operations.remove(gitSource.id)
-  // Register a fixed tarball so retry would otherwise pass the exact same spec.
-  const { repo } = await operations.register({ path: install.tarball })
+  // A legacy tarball entry (registered before archives stopped being a
+  // registration source) still uses its fixed archive path.
+  const legacyId = 'legacy-tgz'
+  await store.add({
+    id: legacyId,
+    packageName: 'demo-plugin',
+    name: 'demo-plugin',
+    source: 'tgz',
+    path: install.tarball,
+    buildCommand: '',
+    addedAt: new Date().toISOString(),
+  })
   const target = await realpath(fixture.repo)
   await linkDevelopment(fixture, `link:${relative(profile, target)}`)
   const { installBundle, removeBundle } = manager
@@ -429,7 +439,7 @@ test('retry removes its own incomplete archive before re-adding the same tarball
     await installBundle(spec, options)
     return { application: 'failed', error: { detail: 'temporary enable failure' } }
   }
-  await assert.rejects(operations.install(repo.id, target), { code: 'switch-install-failed' })
+  await assert.rejects(operations.install(legacyId, target), { code: 'switch-install-failed' })
   const [failed] = (await operations.list()).repos
   assert.equal(failed.installed, true)
   assert.equal(failed.tracked, false)
@@ -437,7 +447,7 @@ test('retry removes its own incomplete archive before re-adding the same tarball
   const incompleteManifest = await readFile(manifestPath, 'utf8')
   await writeFile(manifestPath, JSON.stringify({ dependencies: { 'demo-plugin': 'file:../another.tgz' } }))
   const beforeStaleRetry = calls.length
-  await assert.rejects(operations.install(repo.id), { code: 'switch-dependency-changed' })
+  await assert.rejects(operations.install(legacyId), { code: 'switch-dependency-changed' })
   assert.equal(calls.length, beforeStaleRetry, 'retry must not replace a package changed outside the installer')
   await writeFile(manifestPath, incompleteManifest)
   manager.installBundle = async (spec, options) => {
@@ -446,7 +456,7 @@ test('retry removes its own incomplete archive before re-adding the same tarball
     return installBundle(spec, options)
   }
   const start = calls.length
-  const result = await operations.install(repo.id)
+  const result = await operations.install(legacyId)
   assert.deepEqual(calls.slice(start).map((call) => call.operation), ['remove', 'install'])
   assert.equal(result.repo.switchFailure, undefined)
   assert.equal(result.install.tarball, await realpath(install.tarball))

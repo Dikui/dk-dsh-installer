@@ -43,6 +43,7 @@ export const TRACKING_STATUS_VALUES = new Set([
 
 const FULL_COMMIT = /^[a-f0-9]{40}$/
 const GITHUB_REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+$/
+const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/
 
 // A registry entry is fetched from one of three places. Entries written before
 // the source field existed only carry a URL and keep the remote pipeline.
@@ -51,6 +52,20 @@ const SOURCE_VALUES = new Set(['git', 'local-git', 'tgz'])
 /** @param {unknown} value @returns {string | undefined} */
 function text(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+/**
+ * Keep only a branch name that is safe to pass to git as a fully qualified ref.
+ * @param {unknown} value - Raw branch.
+ * @returns {string | undefined} Usable branch name.
+ */
+export function branchName(value) {
+  const branch = text(value)
+  if (branch === undefined || !BRANCH_NAME.test(branch)) return undefined
+  if (branch.startsWith('/') || branch.endsWith('/') || branch.startsWith('-')) return undefined
+  return branch.split('/').some((part) => part.length === 0 || part === '.' || part === '..')
+    ? undefined
+    : branch
 }
 
 /** @param {unknown} value @param {boolean} fallback @returns {boolean} */
@@ -216,9 +231,7 @@ export function normalizeTrackingRecord(input) {
   const repository = text(input.repository)
   if (id === undefined || profileDir === undefined || packageName === undefined) return null
   if (repository === undefined || !GITHUB_REPOSITORY.test(repository)) return null
-  const branch = text(input.branch) ?? 'main'
-  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('/') || branch.endsWith('/')
-    || branch.split('/').some((part) => part === '.' || part === '..')) return null
+  const branch = branchName(input.branch) ?? 'main'
   const record = {
     id,
     profileDir,
@@ -251,10 +264,13 @@ function normalizeSwitchFailures(value) {
 
 /**
  * Normalize one registry entry. Remote entries keep their URL and branch; local
- * git and tarball entries keep an absolute `path` instead. A source is never
- * guessed from the presence of a path alone, so entries written before the
- * source field existed still read as remote entries and are not migrated into a
- * local source behind the user's back.
+ * git entries keep an absolute `path` and the branch selected at registration.
+ * Legacy local entries without a branch keep resolving the checked-out branch;
+ * tarball entries are still read for old registrations but are no longer a
+ * registration source. A source is never guessed from the presence of a path
+ * alone, so entries written before the source field existed still read as
+ * remote entries and are not migrated into a local source behind the user's
+ * back.
  * @param {unknown} input - Raw entry.
  * @returns {Record<string, any> | null} Entry, or null when it cannot be used.
  */
@@ -277,7 +293,10 @@ export function normalizeRepo(input) {
   }
   if (source === 'git') {
     repo.url = text(input.url)
-    repo.branch = text(input.branch) ?? 'main'
+    repo.branch = branchName(input.branch) ?? 'main'
+  } else if (source === 'local-git') {
+    repo.path = text(input.path)
+    repo.branch = branchName(input.branch)
   } else {
     repo.path = text(input.path)
   }

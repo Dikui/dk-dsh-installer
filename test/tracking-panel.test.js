@@ -166,7 +166,7 @@ test('a tracking check shows its failure and never presents the old commit for i
   assert.match(summary, /GitHub rate limit reached/)
   assert.match(summary, /Requests can resume after/)
   assert.equal(button('Install confirmed commit'), undefined)
-  await act(async () => button('Check upstream').props.onClick())
+  await act(async () => { void button('Check upstream').props.onClick() })
   assert.equal(requests[0].route, 'tracking/check')
   assert.deepEqual(requests[0].body, { packageName: 'dk-dsh-demo' })
   await act(async () => requests[0].respond({ ok: true, items: [failed] }))
