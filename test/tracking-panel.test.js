@@ -165,6 +165,7 @@ test('a tracking check shows its failure and never presents the old commit for i
   const summary = text(view.root.findByType('article'))
   assert.match(summary, /GitHub rate limit reached/)
   assert.match(summary, /Requests can resume after/)
+  assert.match(summary, /Open settings/)
   assert.equal(button('Install confirmed commit'), undefined)
   await act(async () => { void button('Check upstream').props.onClick() })
   assert.equal(requests[0].route, 'tracking/check')
@@ -172,28 +173,30 @@ test('a tracking check shows its failure and never presents the old commit for i
   await act(async () => requests[0].respond({ ok: true, items: [failed] }))
 })
 
-test('the tracking group explains the authenticated GitHub quota when a token is configured', async (t) => {
+test('only settings shows the configured GitHub token source and quota', async (t) => {
   const reference = '/home/example/.dsh/dk-dsh-installer/github-token'
-  const { view } = await renderPanel(t, {
+  const { view, button } = await renderPanel(t, {
     items: [item()],
     githubAuth: {
       authenticated: true, source: 'file', reference,
       anonymousLimit: 60, authenticatedLimit: 5000,
     },
   })
-  const details = view.root.findByType('details')
-  assert.match(text(details), /5,000\/hour/)
-  assert.match(text(details), new RegExp(reference.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.doesNotMatch(text(view.root), /GitHub token|5,000\/hour|github-token/)
+  await act(async () => button('Settings').props.onClick())
+  assert.match(text(view.root), /5,000\/hour/)
+  assert.ok(text(view.root).includes(reference))
 })
 
-test('the tracking group shows how to raise the anonymous GitHub quota', async (t) => {
-  const { view } = await renderPanel(t, {
+test('only settings shows how to raise the anonymous GitHub quota', async (t) => {
+  const { view, button } = await renderPanel(t, {
     items: [item()],
     githubAuth: { authenticated: false, anonymousLimit: 60, authenticatedLimit: 5000 },
   })
-  const details = view.root.findByType('details')
-  assert.match(text(details), /60\/hour/)
-  assert.match(text(details), /DSH_INSTALLER_GITHUB_TOKEN/)
+  assert.doesNotMatch(text(view.root), /GitHub token|60\/hour|DSH_INSTALLER_GITHUB_TOKEN/)
+  await act(async () => button('Settings').props.onClick())
+  assert.match(text(view.root), /60\/hour/)
+  assert.match(text(view.root), /DSH_INSTALLER_GITHUB_TOKEN/)
 })
 
 test('the tracking group is a collapsed section under the repositories list', async (t) => {

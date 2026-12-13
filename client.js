@@ -1021,7 +1021,7 @@ window.__ModuleLoader__.load({
 
     function TrackingCard({
       item, tr, form, busy, saving, checking, installing,
-      onOpenForm, onCheck, onInstall, onCancel, onSubmit, setForm,
+      onOpenForm, onOpenSettings, onCheck, onInstall, onCancel, onSubmit, setForm,
     }) {
       const tracking = item.tracking
       const check = tracking?.lastCheck
@@ -1048,6 +1048,9 @@ window.__ModuleLoader__.load({
         if (typeof check.rateLimitReset === 'string') {
           detail.push(h('div', { key: 'reset', className: 'dki-note dki-note-warn' },
             `${tr('trackingRateLimitReset')}: ${check.rateLimitReset}`))
+        }
+        if (check.status === 'rate-limited') {
+          detail.push(h('button', { key: 'settings', type: 'button', className: 'dki-btn dki-btn-ghost', onClick: onOpenSettings }, tr('openSettings')))
         }
       }
       if (tracking?.candidate !== undefined) {
@@ -1945,7 +1948,6 @@ window.__ModuleLoader__.load({
                     : null),
                 h('span', { className: 'dki-collapse-chevron', 'aria-hidden': 'true' }, '▸')),
               h('p', { className: 'dki-muted' }, tr('trackingHint')),
-              githubAuthNote === null ? null : h('p', { className: 'dki-muted' }, githubAuthNote),
               trackingResult !== null
                 ? h('div', { role: 'status', className: `dki-notice dki-notice-${trackingResult.tone}` }, trackingResult.text)
                 : null,
@@ -1964,6 +1966,7 @@ window.__ModuleLoader__.load({
                     checking: trackingBusy === `check:${item.packageName}`,
                     installing: trackingBusy === `install:${item.packageName}`,
                     onOpenForm: openTrackingForm,
+                    onOpenSettings: openSettings,
                     onCheck: checkTracking,
                     onInstall: requestTrackingInstall,
                     onCancel: () => setTrackingForm(null),
