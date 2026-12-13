@@ -9,8 +9,9 @@ const client = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 const commit = '1234567890abcdef1234567890abcdef12345678'
 
 // Exercise the real panel slot, with a fake Host HTTP API and page clock.
-async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en', settings = {} } = {}) {
+async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en', settings = {}, githubAuth } = {}) {
   const requests = []
+  const routes = []
   let pageSettings = { autoCheckMinutes, ...settings }
   let installer = { version: '1.2.3', status: 'unchecked' }
   let listFailure
@@ -24,10 +25,11 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   }
   const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
   const fetch = async (url, options) => {
+    routes.push(url)
     const route = url.split('/').pop()
     if (route === 'list') {
       if (listFailure) return Response.json({ ok: false, detail: listFailure }, { status: 500 })
-      return Response.json({ ok: true, installer, repos, settings: pageSettings })
+      return Response.json({ ok: true, installer, repos, githubAuth, settings: pageSettings })
     }
     const { promise, resolve } = Promise.withResolvers()
     const requestBody = JSON.parse(options.body)
@@ -50,7 +52,7 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   const button = (label) => view.root.findAllByType('button').find((node) => text(node) === label)
   const headerText = () => text(view.root.findByType('header'))
   return {
-    view, button, headerText, requests,
+    view, button, headerText, requests, routes,
     setRepos: (next) => { repos = next },
     failList: (detail) => { listFailure = detail },
     elapse: (ms) => { now += ms; tick() },
@@ -62,6 +64,42 @@ function text(node) {
   if (node.props?.['aria-hidden'] === 'true') return ''
   return node.children.map(text).filter(Boolean).join(' ')
 }
+
+test('opening and refreshing the repository list skips upstream tracking', async (t) => {
+  const { view, button, routes } = await renderPanel(t, {
+    repos: [{ id: 'demo', packageName: 'dk-dsh-demo', source: 'tgz', path: '/archives/demo.tgz', installed: true }],
+  })
+  await act(async () => button('Refresh').props.onClick())
+  assert.equal(routes.filter((url) => url.endsWith('/list')).length, 2)
+  assert.ok(routes.every((url) => !url.includes('/tracking/')))
+  assert.doesNotMatch(text(view.root), /Track upstream|Save upstream/)
+  const scroll = view.root.findByProps({ className: 'dki-scroll' })
+  assert.match(text(scroll.findByType('article')), /dk-dsh-demo/)
+})
+
+test('only settings shows the configured GitHub token source and quota', async (t) => {
+  const reference = '/fixtures/dk-dsh-installer/github-token'
+  const { view, button } = await renderPanel(t, {
+    githubAuth: {
+      authenticated: true, source: 'file', reference,
+      anonymousLimit: 60, authenticatedLimit: 5000,
+    },
+  })
+  assert.doesNotMatch(text(view.root), /GitHub token|5,000\/hour|github-token/)
+  await act(async () => button('Settings').props.onClick())
+  assert.match(text(view.root), /5,000\/hour/)
+  assert.ok(text(view.root).includes(reference))
+})
+
+test('only settings shows how to raise the anonymous GitHub quota', async (t) => {
+  const { view, button } = await renderPanel(t, {
+    githubAuth: { authenticated: false, anonymousLimit: 60, authenticatedLimit: 5000 },
+  })
+  assert.doesNotMatch(text(view.root), /GitHub token|60\/hour|DSH_INSTALLER_GITHUB_TOKEN/)
+  await act(async () => button('Settings').props.onClick())
+  assert.match(text(view.root), /60\/hour/)
+  assert.match(text(view.root), /DSH_INSTALLER_GITHUB_TOKEN/)
+})
 
 // Small regression: switching a profile development link requires consent to replace that exact link.
 test('switching to a packaged install confirms the current development link before installing', async (t) => {
