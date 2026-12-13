@@ -627,11 +627,15 @@ window.__ModuleLoader__.load({
       .dki-badge-warn { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent); }
       .dki-badge-danger { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
       .dki-badge-muted { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
+      .dki-badge-busy { gap: 6px; }
       .dki-badge-method { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); gap: 6px; }
       .dki-method-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
       .dki-method-dot-git { background: var(--dsw-alias-brand-primary); }
       .dki-method-dot-local-git { background: var(--dsw-alias-state-warn-primary); }
       .dki-method-dot-tgz { background: var(--dsw-alias-state-success-primary); }
+      .dki-spinner { flex: none; width: 11px; height: 11px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: dki-spin 700ms linear infinite; }
+      @keyframes dki-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .dki-spinner { animation: none; } }
       .dki-details { margin-top: 8px; font-size: 14px; }
       .dki-details summary { width: fit-content; cursor: pointer; color: var(--dsw-alias-label-secondary); }
       .dki-details dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px 16px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -863,9 +867,9 @@ window.__ModuleLoader__.load({
       const developmentLink = developmentLinkOf(repo)
       const switchFailure = switchFailureOf(repo)
       const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
-      const meta = switchFailure ? STATUS_META.error : STATUS_META[status] ?? STATUS_META.error
+      const meta = busy ? { tone: 'update' } : switchFailure ? STATUS_META.error : STATUS_META[status] ?? STATUS_META.error
       // The update label names the method: remote commit, local branch or archive digest.
-      const statusKey = !switchFailure && status === 'update-available' ? AHEAD_STATUS[source] : meta.key
+      const statusKey = busy ? 'working' : !switchFailure && status === 'update-available' ? AHEAD_STATUS[source] : meta.key
       const installed = repo.installed === true
       const version = repo.packageVersion ?? repo.installedVersion
       const lastInstall = switchFailure ? undefined : repo.lastInstall
@@ -960,12 +964,14 @@ window.__ModuleLoader__.load({
         notes.push(h('div', { className: 'dki-note dki-note-error' }, lastCheck.error))
       }
 
-      return h('article', { className: 'dki-card' },
+      return h('article', { className: 'dki-card', 'aria-busy': busy },
         h('div', { className: 'dki-card-head' },
           h('div', { className: 'dki-card-title' },
             h('span', { className: 'dki-package' }, repo.packageName),
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
-            h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(statusKey)),
+            h('span', { className: `dki-badge dki-badge-${meta.tone}${busy ? ' dki-badge-busy' : ''}`, role: busy ? 'status' : undefined },
+              busy ? h('span', { className: 'dki-spinner', 'aria-hidden': 'true' }) : null,
+              tr(statusKey)),
             h('span', { className: 'dki-badge dki-badge-method', title: tr(method.hint) },
               h('span', { className: `dki-method-dot dki-method-dot-${method.dot}`, 'aria-hidden': 'true' }),
               tr(method.key))),
@@ -1123,7 +1129,7 @@ window.__ModuleLoader__.load({
       const [registeringKey, setRegisteringKey] = useState(null)
       const [scanning, setScanning] = useState(false)
       const [suggestions, setSuggestions] = useState(null)
-      const [busyId, setBusyId] = useState(null)
+      const [busyIds, setBusyIds] = useState(() => new Set())
       const [savingSettings, setSavingSettings] = useState(false)
       const [confirm, setConfirm] = useState(null)
       const [batchResult, setBatchResult] = useState(null)
@@ -1135,6 +1141,7 @@ window.__ModuleLoader__.load({
       const checkingRef = useRef(false)
       const updatingInstallerRef = useRef(false)
       const updatingAllRef = useRef(false)
+      const busyIdsRef = useRef(busyIds)
       const busyRef = useRef(null)
       const autoStarted = useRef(false)
       const lastAutoCheckAt = useRef(0)
@@ -1354,9 +1361,28 @@ window.__ModuleLoader__.load({
         }
       }, [notify, post, reloadAfter, scanRootsText, settingsDraft, tr])
 
+      // Several cards may queue at once; a Set keeps every card's state and the
+      // global busy gate accurate while the server serializes the actual work.
+      const beginBusy = useCallback((id) => {
+        if (busyIdsRef.current.has(id)) return false
+        const next = new Set(busyIdsRef.current)
+        next.add(id)
+        busyIdsRef.current = next
+        setBusyIds(next)
+        return true
+      }, [])
+
+      const endBusy = useCallback((id) => {
+        if (!busyIdsRef.current.has(id)) return
+        const next = new Set(busyIdsRef.current)
+        next.delete(id)
+        busyIdsRef.current = next
+        setBusyIds(next)
+      }, [])
+
       const install = useCallback(async (repo, replaceDevelopmentLink) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
-        setBusyId(repo.id)
+        if (!beginBusy(repo.id)) return
         setNotice(null)
         try {
           const result = await post('install', { id: repo.id, replaceDevelopmentLink })
@@ -1378,13 +1404,13 @@ window.__ModuleLoader__.load({
           const refreshWarning = await reloadAfter().then(() => '', () => `\n${tr('installRefreshFailed')}`)
           notify(`${message}${refreshWarning}`, 'error')
         } finally {
-          setBusyId(null)
+          endBusy(repo.id)
         }
-      }, [notify, post, reloadAfter, tr])
+      }, [beginBusy, endBusy, notify, post, reloadAfter, tr])
 
       const uninstall = useCallback(async (repo) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
-        setBusyId(repo.id)
+        if (!beginBusy(repo.id)) return
         setNotice(null)
         try {
           await post('uninstall', { id: repo.id })
@@ -1393,13 +1419,13 @@ window.__ModuleLoader__.load({
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error), 'error')
         } finally {
-          setBusyId(null)
+          endBusy(repo.id)
         }
-      }, [notify, post, reloadAfter, tr])
+      }, [beginBusy, endBusy, notify, post, reloadAfter, tr])
 
       const remove = useCallback(async (repo) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
-        setBusyId(repo.id)
+        if (!beginBusy(repo.id)) return
         setNotice(null)
         try {
           await post('remove', { id: repo.id })
@@ -1408,12 +1434,13 @@ window.__ModuleLoader__.load({
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error), 'error')
         } finally {
-          setBusyId(null)
+          endBusy(repo.id)
         }
-      }, [notify, post, reloadAfter, tr])
+      }, [beginBusy, endBusy, notify, post, reloadAfter, tr])
 
       const updateAll = useCallback(async () => {
-        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current || busyRef.current !== null) return
+        if (updatingInstallerRef.current || updatingAllRef.current || checkingRef.current
+          || busyIdsRef.current.size > 0 || busyRef.current !== null) return
         updatingAllRef.current = true
         setUpdatingAll(true)
         setNotice(null)
@@ -1571,7 +1598,7 @@ window.__ModuleLoader__.load({
       ).length
       const githubAuthNote = githubAuthText(tracking?.githubAuth ?? data?.githubAuth, tr)
 
-      busyRef.current = busyId ?? registeringKey ?? (savingSettings ? 'settings' : null)
+      busyRef.current = busyIds.size > 0 ? 'repo' : registeringKey ?? (savingSettings ? 'settings' : null)
       const installer = data?.installer
       const candidate = installer?.candidate
       const lastUpdate = installer?.lastUpdate
@@ -1899,7 +1926,7 @@ window.__ModuleLoader__.load({
                     repo,
                     tr,
                     reasonText,
-                    busy: busyId === repo.id,
+                    busy: busyIds.has(repo.id),
                     updatingAll: mutationsBlocked,
                     onInstall: () => requestInstall(repo),
                     onUninstall: () => requestUninstall(repo),

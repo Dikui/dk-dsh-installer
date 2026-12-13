@@ -58,6 +58,40 @@ import {
 const HOST_RUN = `${process.pid}:${performance.timeOrigin}`
 // A successful self-install can reload this module before the old request settles.
 const operationLocks = globalThis[Symbol.for('dk-dsh-installer.operation-locks')] ??= new Map()
+// Mutations are queued per profile so a second request waits instead of failing.
+// Shared operations run together; an exclusive operation waits for them and runs alone.
+function pumpOperationQueue(profileDir, state) {
+  while (state.queue.length > 0) {
+    const next = state.queue[0]
+    if (next.exclusive) {
+      if (state.active > 0) return
+      state.queue.shift()
+      state.active += 1
+      state.exclusiveActive = true
+      next.start()
+      return
+    }
+    // Shared work runs alongside shared work, never underneath an exclusive job.
+    if (state.exclusiveActive) return
+    state.queue.shift()
+    state.active += 1
+    next.start()
+    if (state.queue[0]?.exclusive === true) return
+  }
+  if (state.active === 0) operationLocks.delete(profileDir)
+}
+
+function acquireOperationLock(profileDir, exclusive) {
+  let state = operationLocks.get(profileDir)
+  if (state === undefined) {
+    state = { active: 0, queue: [], exclusiveActive: false }
+    operationLocks.set(profileDir, state)
+  }
+  return new Promise((resolve) => {
+    state.queue.push({ exclusive, start: () => resolve(state) })
+    pumpOperationQueue(profileDir, state)
+  })
+}
 const SKIP_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.cache', '.next', '.turbo', '.output'])
 const MAX_INSTALLER_TARBALL_BYTES = 64 * 1024 * 1024
 
@@ -968,15 +1002,13 @@ export function createOperations(ctx, store, {
   }
 
   const lock = (exclusive, run) => async (...args) => {
-    const state = operationLocks.get(profileDir) ?? { active: 0, exclusive: false }
-    if (state.exclusive || (exclusive && state.active > 0)) throw new OperationError('busy')
-    state.active += 1
-    state.exclusive = exclusive
-    operationLocks.set(profileDir, state)
+    const state = await acquireOperationLock(profileDir, exclusive)
     try {
       return await run(...args)
     } finally {
-      if (--state.active === 0) operationLocks.delete(profileDir)
+      state.active -= 1
+      if (exclusive) state.exclusiveActive = false
+      pumpOperationQueue(profileDir, state)
     }
   }
   const mutation = (run) => lock(false, run)
@@ -2156,8 +2188,8 @@ export function createOperations(ctx, store, {
     register: mutation(register),
     remove: mutation(operations.remove),
     settings: mutation(operations.settings),
-    install: mutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
-    uninstall: mutation(operations.uninstall),
+    install: exclusiveMutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
+    uninstall: exclusiveMutation(operations.uninstall),
     trackingRegister: mutation((input) => trackingRegister(input)),
     trackingCheck: mutation((packageName) => trackingCheck(packageName)),
     trackingInstall: exclusiveMutation((packageName, sha) => trackingInstall(packageName, sha)),

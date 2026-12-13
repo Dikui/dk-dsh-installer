@@ -178,7 +178,7 @@ test('tracking refuses a mismatched SHA, a changed local dependency and an inval
   assert.equal(fixture.calls.length, 0)
 })
 
-test('tracking install shares the installer operation lock', async (t) => {
+test('tracking install queues other installer operations', async (t) => {
   const fixture = await trackingFixture(t)
   const server = githubServer({ commit: trackingCommit({ version: '0.0.2' }) })
   const operations = serverOperations(fixture, server)
@@ -194,9 +194,18 @@ test('tracking install shares the installer operation lock', async (t) => {
   }
   const install = operations.trackingInstall(PACKAGE, candidate.sha)
   await Promise.race([entered.promise, install])
-  await assert.rejects(operations.trackingCheck(PACKAGE), { code: 'busy' })
-  await assert.rejects(operations.updateAll(), { code: 'busy' })
+  const settled = []
+  const track = (name, promise) => {
+    promise.then((value) => settled.push([name, 'ok', value]), (error) => settled.push([name, 'error', error]))
+    return promise
+  }
+  const check = track('check', operations.trackingCheck(PACKAGE))
+  const updateAll = track('update-all', operations.updateAll())
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(settled, [], 'queued requests wait for the tracking install')
   release.resolve()
   const result = await install
   assert.equal(result.saved, true)
+  assert.equal(itemOf(await check).packageName, PACKAGE)
+  assert.equal((await updateAll).current, 0)
 })

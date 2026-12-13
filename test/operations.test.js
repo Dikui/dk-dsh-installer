@@ -680,8 +680,8 @@ test('a repository check covers every entry and isolates a failed fetch', async 
   assert.equal(listed[1].lastCheck.error, undefined)
 })
 
-// Medium spec: another request cannot mutate the profile or cache while a batch owns it.
-test('batch update rejects overlapping installer mutations', async (t) => {
+// Medium spec: a request that overlaps a batch waits for it instead of changing the profile underneath.
+test('overlapping installer mutations queue behind the batch', async (t) => {
   const { operations, repo, manager } = await bundleFixture(t)
   const registered = await operations.register({ url: repo })
   await operations.install(registered.repo.id)
@@ -695,16 +695,22 @@ test('batch update rejects overlapping installer mutations', async (t) => {
     return installBundle(...args)
   }
   const batch = operations.updateAll()
-  try {
-    await Promise.race([entered.promise, batch])
-    await assert.rejects(operations.install(registered.repo.id), { code: 'busy' })
-    await assert.rejects(operations.checkAll(), { code: 'busy' })
-    await assert.rejects(operations.updateAll(), { code: 'busy' })
-  } finally {
-    release.resolve()
-    await batch
+  await Promise.race([entered.promise, batch])
+  const settled = []
+  const track = (name, promise) => {
+    promise.then((value) => settled.push([name, 'ok', value]), (error) => settled.push([name, 'error', error]))
+    return promise
   }
+  const install = track('install', operations.install(registered.repo.id))
+  const check = track('check', operations.checkAll())
+  const update = track('update', operations.updateAll())
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(settled, [], 'queued requests wait for the batch')
+  release.resolve()
   assert.equal((await batch).updated.length, 1)
+  assert.equal((await install).result.application, 'applied')
+  assert.equal((await check).repos[0].status, 'current')
+  assert.equal((await update).current, 1)
   assert.equal((await operations.updateAll()).current, 1)
 })
 

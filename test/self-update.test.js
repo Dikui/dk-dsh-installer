@@ -140,8 +140,8 @@ test('checking again after a staged install preserves restart status but still c
   assert.deepEqual((await operations.checkInstaller()).installer.candidate, { commit: upstream.commit, version: '91.0.0' })
 })
 
-// Small spec: an old panel's update can outlive a Host reload; neither handler mutates meanwhile.
-test('a pending self-update excludes repeated requests and normal mutations across a Host recreation', async (t) => {
+// Small spec: an old panel's update can outlive a Host reload; later requests wait and then run.
+test('a pending self-update queues repeated requests and checks across a Host recreation', async (t) => {
   const { operations, manager, create } = await fixture(t)
   const entered = Promise.withResolvers()
   const release = Promise.withResolvers()
@@ -152,18 +152,25 @@ test('a pending self-update excludes repeated requests and normal mutations acro
   }
   await operations.checkInstaller()
   const update = operations.updateInstaller(commit)
-  try {
-    await Promise.race([entered.promise, update])
-    await assert.rejects(operations.updateInstaller(commit), { code: 'busy' })
-    const reloaded = create()
-    await assert.rejects(reloaded.checkAll(), { code: 'busy' })
-    await assert.rejects(reloaded.checkInstaller(), { code: 'busy' })
-    await assert.rejects(reloaded.updateAll(), { code: 'busy' })
-    await assert.rejects(reloaded.remove('repo'), { code: 'busy' })
-  } finally {
-    release.resolve()
-    await update
+  await Promise.race([entered.promise, update])
+  const reloaded = create()
+  const settled = []
+  const track = (name, promise) => {
+    promise.then((value) => settled.push([name, 'ok', value]), (error) => settled.push([name, 'error', error]))
+    return promise
   }
+  const repeat = track('repeat', operations.updateInstaller(commit))
+  const check = track('check', reloaded.checkAll())
+  const checkInstaller = track('check-installer', reloaded.checkInstaller())
+  const updateAll = track('update-all', reloaded.updateAll())
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(settled, [], 'queued requests wait for the pending update')
+  release.resolve()
+  await update
+  await assert.rejects(repeat, { code: 'installer-check-required' })
+  assert.deepEqual((await check).repos, [])
+  assert.equal((await checkInstaller).installer.status, 'update-available')
+  assert.equal((await updateAll).current, 0)
   await assert.rejects(create().updateInstaller(commit), { code: 'installer-check-required' })
 })
 
