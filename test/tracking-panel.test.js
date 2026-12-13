@@ -205,4 +205,7 @@ test('the tracking group is a collapsed section under the repositories list', as
   assert.match(text(summary), /Installed plugins · Track upstream\s+· 1/)
   assert.match(text(summary), /1 updates/)
   assert.equal(details[0].findAllByType('article').length, 1, 'the cards stay inside the group')
+  const scroll = view.root.findAllByType('div').find((node) => node.props.className === 'dki-scroll')
+  assert.ok(scroll, 'the panel scrolls its content')
+  assert.equal(scroll.findByType('details'), details[0], 'the group stays inside the scroll region')
 })

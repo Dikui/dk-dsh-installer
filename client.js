@@ -1932,7 +1932,7 @@ window.__ModuleLoader__.load({
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
                     onOpenSettings: openSettings,
-                  })))),
+                  }))),
 
           tracking === null
             ? null
@@ -1969,7 +1969,7 @@ window.__ModuleLoader__.load({
                     onCancel: () => setTrackingForm(null),
                     onSubmit: saveTrackingSource,
                     setForm: setTrackingForm,
-                  })))),
+                  }))))),
 
           confirm !== null
             ? h(ConfirmDialog, {
