@@ -75,7 +75,8 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 
 1. `$DSH_HOME/dk-dsh-installer/github-token`（默认 `~/.dsh/dk-dsh-installer/github-token`），纯文本，只写 token；
 2. 环境变量 `DSH_INSTALLER_GITHUB_TOKEN`；
-3. 环境变量 `GITHUB_TOKEN`。
+3. 环境变量 `GITHUB_TOKEN`；
+4. 以上都未配置时，使用运行 DSH 的用户在 GitHub CLI（`gh auth login`）中的 github.com 凭据。未安装或未登录时仍可匿名访问。不会另存 CLI 令牌。
 
 文件每次请求都会重新读取，轮换 token 不需要重启 DSH。token 只会注入 `api.github.com` 的请求；`github.com`、`raw.githubusercontent.com`、任意 `.tgz` 下载地址和构建产物地址都不会收到 `Authorization`。未配置、文件不存在或值无效时静默使用匿名请求，页面会显示当前是认证配额（5,000 次/小时）还是匿名配额（60 次/小时）。token 不会写入 `registry.json`。
 
@@ -86,7 +87,7 @@ npm pack --pack-destination ~/Documents/deepseek-harness/.plugin-packages/dk-dsh
 - DSH `0.2.2-rc.1` 及以上、`<0.3.0`。
 - Node.js 22.19 及以上。
 - `git`、`npm`、`tar` 在 PATH 或常见 Homebrew 路径下可用。插件会主动解析这些命令的绝对路径。只有远端或本地 git 来源需要 `git`。
-- 私有仓库的 git 来源依赖本机已有的 git 凭据/SSH，SSH 以 `BatchMode=yes`、`ConnectTimeout=15` 非交互执行。GitHub API token 只从上述文件或环境变量读取，安装器不会创建或写入 token 文件。
+- 私有仓库的 git 来源依赖本机已有的 git 凭据/SSH，SSH 以 `BatchMode=yes`、`ConnectTimeout=15` 非交互执行。GitHub API token 从上述文件、环境变量或 GitHub CLI 读取，安装器不会创建或写入 token 文件。
 
 完整的[状态说明与安装流程](docs/GUIDE.md)可按需查阅。
 

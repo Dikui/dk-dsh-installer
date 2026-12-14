@@ -1,4 +1,7 @@
+import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { delimiter } from 'node:path'
 import { join } from 'node:path'
 import { dshHome } from './store.js'
 
@@ -40,17 +43,32 @@ export function validGithubToken(value) {
   return token
 }
 
+// The credential helper works even on gh releases predating `gh auth token`.
+// Request exactly github.com; never log stdout, stderr or the subprocess error.
+function cliToken(env) {
+  const path = [env.PATH, join(homedir(), '.local', 'bin')].filter(Boolean).join(delimiter)
+  return new Promise((resolve) => {
+    const child = execFile('gh', ['auth', 'git-credential', 'get'], {
+      env: { ...env, PATH: path, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+      timeout: 3000, maxBuffer: 16384, windowsHide: true,
+    }, (error, stdout) => resolve(error ? undefined : /^password=([^\r\n]+)$/m.exec(stdout)?.[1]))
+    child.stdin.on('error', () => resolve(undefined))
+    child.stdin.end('protocol=https\nhost=github.com\n\n')
+  })
+}
+
 /**
  * Resolve the configured token. The file wins over the environment; whenever
  * a token is present but unusable, resolution degrades to anonymous requests
  * instead of sending a value GitHub would reject.
- * @param {{ tokenPath?: string, env?: Record<string, string | undefined>, readFileImpl?: typeof readFile }} [options] - Test seams.
- * @returns {Promise<{ authenticated: boolean, token?: string, source?: 'file' | 'environment', reference?: string, invalid?: boolean }>} Resolution.
+ * @param {{ tokenPath?: string, env?: Record<string, string | undefined>, readFileImpl?: typeof readFile, readCliToken?: typeof cliToken }} [options] - Test seams.
+ * @returns {Promise<{ authenticated: boolean, token?: string, source?: 'file' | 'environment' | 'cli', reference?: string, invalid?: boolean }>} Resolution.
  */
 export async function resolveGithubToken({
   tokenPath = githubTokenPath(),
   env = process.env,
   readFileImpl = readFile,
+  readCliToken = cliToken,
 } = {}) {
   let contents
   try {
@@ -70,6 +88,13 @@ export async function resolveGithubToken({
   for (const name of TOKEN_ENVIRONMENT) {
     const token = validGithubToken(env?.[name])
     if (token !== undefined) return { authenticated: true, token, source: 'environment', reference: name }
+  }
+  if (TOKEN_ENVIRONMENT.some((name) => env?.[name]?.trim())) return { authenticated: false, invalid: true }
+  try {
+    const token = validGithubToken(await readCliToken(env))
+    if (token) return { authenticated: true, token, source: 'cli', reference: 'gh' }
+  } catch {
+    // Missing, logged out or inaccessible CLI: keep anonymous access available.
   }
   return { authenticated: false }
 }
@@ -140,6 +165,7 @@ export function authenticatedGithubFetch(baseFetch, { resolveToken } = {}) {
   if (typeof baseFetch !== 'function') throw new TypeError('a fetch implementation is required')
   const resolve = typeof resolveToken === 'function' ? resolveToken : () => resolveGithubToken()
   return async function githubFetch(input, init) {
+    if (!isGithubApiRequest(input)) return baseFetch(input, init)
     let token
     try {
       const resolution = await resolve()
@@ -147,7 +173,7 @@ export function authenticatedGithubFetch(baseFetch, { resolveToken } = {}) {
     } catch {
       // A failed token lookup must not block anonymous access.
     }
-    if (token === undefined || !isGithubApiRequest(input)) return baseFetch(input, init)
+    if (token === undefined) return baseFetch(input, init)
 
     if (typeof Request === 'function' && input instanceof Request) {
       const headers = new Headers(input.headers)
