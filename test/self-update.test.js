@@ -96,6 +96,9 @@ async function fixture(t, {
     assert.equal(options.redirect, 'error')
     assert.ok(options.signal instanceof AbortSignal)
     if (url === refUrl) return Response.json(ref(upstream.commit))
+    if (url === `${refUrl.split('/git/ref')[0]}/compare/${'a'.repeat(40)}...${upstream.commit}?per_page=1&page=2`) {
+      return Response.json({ status: upstream.relation, base_commit: { sha: 'a'.repeat(40) } })
+    }
     if (url === manifestUrl(upstream.commit)) return Response.json(contents(upstream.manifest))
     if (url === treeUrl(upstream.commit)) {
       if (treeError !== undefined) throw treeError
@@ -157,7 +160,7 @@ test('only an explicit Installer update installs the version checked at the offi
   assert.equal(calls.length, 1)
   assert.match(calls[0].spec, /^file:.*\/dk-dsh-installer-90\.0\.0\.tgz$/)
   assert.deepEqual(calls[0].options, { expected: { name, version: '90.0.0' }, enabled: true })
-  assert.deepEqual(tarballManifest(calls[0].spec.slice(5)), manifest('90.0.0'))
+  assert.deepEqual(tarballManifest(calls[0].spec.slice(5)), { ...manifest('90.0.0'), dshInstallerCommit: commit })
   assert.equal(requests[0], refUrl)
   assert.equal(requests[1], manifestUrl(commit))
   assert.equal(requests[2], treeUrl(commit), 'the install reads the tree of the checked commit')
@@ -334,16 +337,63 @@ test('an outdated click cannot install a stale commit or replace the same or a n
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'package.json'), JSON.stringify(manifest('91.0.0')))
   await assert.rejects(operations.updateInstaller(upstream.commit), { code: 'installer-check-required' })
-  assert.equal((await operations.checkInstaller()).installer.status, 'current')
+  assert.equal((await operations.checkInstaller()).installer.status, 'older')
   assert.deepEqual(calls, [])
 })
 
-// Small spec: only valid strictly newer manifests produce an install candidate.
-test('the self check suppresses equal and older versions and rejects malformed official results', async (t) => {
+test('same-version sync needs confirmation and records the checked SHA across reloads', async (t) => {
+  const { operations, calls, profile, upstream, create } = await fixture(t)
+  upstream.manifest.version = runningVersion
+  assert.equal((await operations.checkInstaller()).installer.status, 'unknown')
+  await assert.rejects(operations.updateInstaller(commit), { code: 'installer-check-required' })
+  await operations.updateInstaller(commit, true)
+  const packed = tarballManifest(calls[0].spec.slice(5))
+  assert.equal(packed.dshInstallerCommit, commit)
+  const dir = join(profile, 'node_modules', name)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'package.json'), JSON.stringify(packed))
+  const { installer } = await create().checkInstaller()
+  assert.equal(installer.status, 'current')
+  assert.equal(installer.saved.commit, commit)
+  assert.equal(installer.candidate, undefined)
+})
+
+test('same-version updates require a fast-forward and unchanged saved SHA', async (t) => {
+  const { operations, calls, profile, upstream } = await fixture(t)
+  const dir = join(profile, 'node_modules', name)
+  await mkdir(dir, { recursive: true })
+  const save = (sha) => writeFile(join(dir, 'package.json'), JSON.stringify({ ...manifest(runningVersion), dshInstallerCommit: sha }))
+  upstream.manifest.version = runningVersion
+  await save('a'.repeat(40))
+  for (const relation of ['behind', 'diverged', 'invalid']) {
+    upstream.relation = relation
+    const { installer } = await operations.checkInstaller()
+    assert.equal(installer.status, relation === 'invalid' ? 'check-error' : relation)
+    await assert.rejects(operations.updateInstaller(commit, true), { code: 'installer-check-required' })
+  }
+  upstream.relation = 'ahead'
+  assert.equal((await operations.checkInstaller()).installer.status, 'new-commit')
+  await save(commit)
+  await assert.rejects(operations.updateInstaller(commit), { code: 'installer-check-required' })
+  assert.equal(calls.length, 0)
+  await save('a'.repeat(40))
+  await operations.checkInstaller()
+  await operations.updateInstaller(commit)
+  assert.equal(calls.length, 1)
+})
+
+test('custom tarballs cannot sync by SHA', async (t) => {
+  const { operations, upstream } = await fixture(t, { settings: { installerTarball: '/custom.tgz' } })
+  upstream.manifest.version = runningVersion
+  assert.equal((await operations.checkInstaller()).installer.status, 'custom-source')
+  await assert.rejects(operations.updateInstaller(commit, true), { code: 'installer-check-required' })
+})
+
+test('the self check distinguishes unknown revisions and older versions and rejects malformed results', async (t) => {
   const { operations, requests, calls, upstream } = await fixture(t)
   for (const version of [runningVersion, `${runningVersion}+different-build`, '0.0.0']) {
     upstream.manifest.version = version
-    assert.equal((await operations.checkInstaller()).installer.status, 'current', version)
+    assert.equal((await operations.checkInstaller()).installer.status, version === '0.0.0' ? 'older' : 'unknown', version)
   }
   upstream.manifest.version = '90.0.0-01'
   assert.equal((await operations.checkInstaller()).installer.status, 'check-error')

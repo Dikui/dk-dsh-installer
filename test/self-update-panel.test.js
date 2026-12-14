@@ -261,6 +261,26 @@ test('the empty Dev plugins page can check and explicitly update the Installer',
   assert.equal(button('Update Installer'), undefined)
 })
 
+test('the header shows both revisions and distinguishes a fast-forward from manual sync', async (t) => {
+  const { button, headerText, requests, view } = await renderPanel(t)
+  const candidate = { commit, version: '1.2.3' }
+  for (const status of ['new-commit', 'unknown']) {
+    await act(async () => button('Check for Installer updates').props.onClick())
+    await act(async () => requests.at(-1).respond({ ok: true, installer: {
+      version: '1.2.3', commit: status === 'unknown' ? undefined : 'b'.repeat(40), status, candidate, upstream: candidate,
+    } }))
+    assert.ok(headerText().includes(commit.slice(0, 7)))
+    if (status === 'new-commit') assert.match(headerText(), /bbbbbbb.*New upstream commit/s)
+  }
+  assert.equal(button('Update Installer'), undefined)
+  await act(async () => button('Sync to main').props.onClick())
+  assert.equal(requests.length, 2)
+  const dialog = view.root.findByProps({ role: 'dialog' })
+  assert.ok(text(dialog).includes(commit))
+  await act(async () => dialog.findAllByType('button').find((node) => text(node) === 'Sync to main').props.onClick())
+  assert.deepEqual(requests[2].body, { commit, syncUnknown: true })
+})
+
 // Small spec: the ordinary manual check only refreshes registered repositories.
 test('the registered plugin check does not check the Installer', async (t) => {
   const { button, headerText, requests } = await renderPanel(t, {
@@ -269,7 +289,7 @@ test('the registered plugin check does not check the Installer', async (t) => {
   await act(async () => button('Check for updates').props.onClick())
   await act(async () => requests[0].respond({ ok: true, repos: [{ id: 'demo', packageName: 'demo-plugin' }] }))
   assert.deepEqual(requests.map(({ route }) => route), ['check'])
-  assert.doesNotMatch(headerText(), /No newer Installer version/)
+  assert.doesNotMatch(headerText(), /Installer is up to date/)
 })
 
 // Small spec: a repo batch neither uses the self-update route nor delays automatic checks.
@@ -334,7 +354,7 @@ test('the Dev plugins header keeps its status line and button widths across a ch
 
   await act(async () => requests[0].respond({ ok: true, installer: { version: '1.2.3', status: 'current' } }))
   assert.deepEqual(labels(button('Check for Installer updates')), ['Check for Installer updates', 'Checking Installer…'])
-  assert.match(text(statusLine()), /No newer Installer version/)
+  assert.match(text(statusLine()), /Installer is up to date/)
   assert.equal(statusLine().props.role, 'status')
 })
 
