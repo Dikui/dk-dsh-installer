@@ -78,10 +78,39 @@ test('a missing token file falls back to the dedicated variable and then GITHUB_
 
 test('no configured token keeps anonymous requests', async (t) => {
   const tokenPath = await tokenFile(t)
-  const resolution = await resolveGithubToken({ tokenPath, env: {} })
+  const resolution = await resolveGithubToken({ tokenPath, env: {}, readCliToken: async () => undefined })
   assert.equal(resolution.authenticated, false)
   assert.equal(resolution.token, undefined)
   assert.equal(resolution.source, undefined)
+})
+
+// [small/spec] Installer self-update: fake gh credentials, never consult the developer account.
+test('gh login is reused only for GitHub API and is never returned in page status', async (t) => {
+  const { calls, fetch } = recorder()
+  let lookups = 0
+  const auth = createGithubAuth({ fetch, tokenPath: await tokenFile(t), env: {}, readCliToken: async () => { lookups++; return TOKEN } })
+  await auth.fetch('https://example.org/demo.tgz')
+  assert.equal(lookups, 0)
+  await auth.fetch('https://api.github.com/repos/example/demo')
+  assert.equal(calls[1].headers.get('authorization'), `Bearer ${TOKEN}`)
+  const status = await auth.status()
+  assert.equal(status.source, 'cli')
+  assert.equal(JSON.stringify(status).includes(TOKEN), false)
+})
+
+test('[small/spec] explicit credentials prevent implicit gh account selection', async (t) => {
+  const tokenPath = await tokenFile(t)
+  const readCliToken = async () => OTHER_TOKEN
+  const resolve = (env) => resolveGithubToken({ tokenPath, env, readCliToken })
+  assert.equal((await resolve({ GITHUB_TOKEN: TOKEN })).token, TOKEN)
+  assert.equal((await resolve({ GITHUB_TOKEN: 'invalid' })).authenticated, false)
+  await writeFile(tokenPath, TOKEN)
+  assert.equal((await resolve({})).token, TOKEN)
+})
+
+test('[small/spec] an unavailable CLI leaves anonymous API access intact', async (t) => {
+  const auth = createGithubAuth({ tokenPath: await tokenFile(t), env: {}, readCliToken: async () => { throw new Error('unavailable') } })
+  assert.equal((await auth.status()).authenticated, false)
 })
 
 test('an invalid token file is rejected instead of falling through to the environment', async (t) => {

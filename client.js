@@ -85,6 +85,7 @@ window.__ModuleLoader__.load({
         skipTlsVerifyWarning: 'TLS verification is off for this installer. Its git/npm traffic can be intercepted. Turn this off when the network is trusted again.',
         installerTarball: 'Installer package source (optional)',
         installerTarballHint: 'An .tgz URL or an absolute local path. Leave empty to install the checked Git commit.',
+        githubAuthCli: 'GitHub API: using the GitHub CLI (gh) login on the server.',
         githubAuthFile: 'GitHub token: using the token file {reference}. Requests to api.github.com use the authenticated limit of 5,000/hour.',
         githubAuthEnvironment: 'GitHub token: using environment variable {reference}. Requests to api.github.com use the authenticated limit of 5,000/hour.',
         githubAuthInvalid: 'GitHub token: the configured token is not accepted. Requests to api.github.com stay anonymous at 60/hour.',
@@ -297,6 +298,7 @@ window.__ModuleLoader__.load({
         skipTlsVerifyWarning: 'TLS 校验已关闭：安装器启动的 git/npm 流量可被中间人截获或篡改。网络恢复可信后请关闭。',
         installerTarball: '安装器安装源（可选）',
         installerTarballHint: '可填 .tgz 的 https 地址或本地绝对路径；留空则安装检查到的 Git 提交。',
+        githubAuthCli: 'GitHub API：正在使用服务器上的 GitHub CLI（gh）登录凭据。',
         githubAuthFile: 'GitHub token：正在使用 token 文件 {reference}。发往 api.github.com 的请求按认证配额 5,000 次/小时计算。',
         githubAuthEnvironment: 'GitHub token：正在使用环境变量 {reference}。发往 api.github.com 的请求按认证配额 5,000 次/小时计算。',
         githubAuthInvalid: 'GitHub token：已配置的 token 未通过校验。发往 api.github.com 的请求仍按匿名配额 60 次/小时计算。',
@@ -1627,6 +1629,7 @@ window.__ModuleLoader__.load({
     function githubAuthText(auth, tr) {
       if (auth === null || typeof auth !== 'object') return null
       if (auth.authenticated === true) {
+        if (auth.source === 'cli') return tr('githubAuthCli')
         const key = auth.source === 'file' ? 'githubAuthFile' : 'githubAuthEnvironment'
         const reference = typeof auth.reference === 'string' ? auth.reference : ''
         return tr(key).replace('{reference}', () => reference)
