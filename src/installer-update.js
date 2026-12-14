@@ -2,7 +2,7 @@ import manifest from '../package.json' with { type: 'json' }
 
 export const INSTALLER_PACKAGE = manifest.name
 export const INSTALLER_VERSION = manifest.version
-const REPO = 'Dikui/dk-dsh-installer'
+export const INSTALLER_REPOSITORY = 'Dikui/dk-dsh-installer'
 const MAIN = 'refs/heads/main'
 const MAX_RESPONSE_BYTES = 64 * 1024
 const TIMEOUT_MS = 8000
@@ -11,8 +11,14 @@ export function isFullCommit(value) {
   return typeof value === 'string' && value.length === 40 && /^[a-f0-9]{40}$/.test(value) && /[1-9a-f]/.test(value)
 }
 
+/**
+ * The legacy pinned Git spec. Self-updates now install a verified local
+ * archive, but the helper stays available to callers that pinned this spec.
+ * @param {string} commit - Full commit id.
+ * @returns {string} `github:` spec.
+ */
 export function pinnedInstallerSpec(commit) {
-  return `github:${REPO}#${commit}`
+  return `github:${INSTALLER_REPOSITORY}#${commit}`
 }
 
 // Compare SemVer precedence, including prereleases, ignoring any build metadata.
@@ -116,14 +122,14 @@ function decodeContentsManifest(value) {
  */
 export async function readUpstreamInstaller(fetchInstaller) {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
-  const tip = await getJson(fetchInstaller, `https://api.github.com/repos/${REPO}/git/ref/heads/main`, signal)
+  const tip = await getJson(fetchInstaller, `https://api.github.com/repos/${INSTALLER_REPOSITORY}/git/ref/heads/main`, signal)
   const commit = tip?.object?.sha
   if (tip?.ref !== MAIN || tip?.object?.type !== 'commit' || !isFullCommit(commit)) {
     throw new Error('GitHub did not return a full Installer main commit')
   }
   const contents = await getJson(
     fetchInstaller,
-    `https://api.github.com/repos/${REPO}/contents/package.json?ref=${commit}`,
+    `https://api.github.com/repos/${INSTALLER_REPOSITORY}/contents/package.json?ref=${commit}`,
     signal,
     { Accept: 'application/vnd.github+json' },
   )

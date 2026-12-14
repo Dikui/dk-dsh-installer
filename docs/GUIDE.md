@@ -30,7 +30,7 @@
 
 token 文件在每次请求前重新读取，轮换后无需重启 DSH。值会先 `trim()`，空值、过短、含空白或看起来像 URL 的内容会被拒绝并回退匿名请求。token 只会注入 hostname 严格等于 `api.github.com` 的 HTTPS 请求；`github.com`、`raw.githubusercontent.com`、任意 `.tgz` 和构建产物地址原样透传，不携带 `Authorization`。页面与 `list` 返回值会显示当前使用的是认证配额（5,000 次/小时）还是匿名配额（60 次/小时），但永远不会返回 token 本身。
 
-首版范围是公开 GitHub 仓库、根目录单包、手动单包更新，并要求可分发文件已提交。token 仅用于提升 API 配额，不改变仓库可见性的支持范围。不支持自动批量更新、源码构建或安装器自更新改造；也不承诺能原子阻止外部 CLI 同时替换同一个包。
+首版范围是公开 GitHub 仓库、根目录单包、手动单包更新，并要求可分发文件已提交。token 仅用于提升 API 配额，不改变仓库可见性的支持范围。不支持自动批量更新或源码构建；也不承诺能原子阻止外部 CLI 同时替换同一个包。安装器自更新复用同一套 API 下载、校验与本地打包流程。
 
 ## 网络与证书
 
@@ -126,9 +126,11 @@ CA 文件、代理和跳过校验只作用于安装器自己启动的 git/npm �
 
 安装器只信任 GitHub 上 `Dikui/dk-dsh-installer` 的 `main`。检查先用 `api.github.com` 读取分支的完整提交哈希，再用同一个 `api.github.com` 的 contents 接口读取该提交的 `package.json`；不再请求 `raw.githubusercontent.com`。点「更新安装器」只安装最后一次检查通过的更高版本和对应提交，不使用登记表、自定义来源或构建命令。候选在安装器 Host 重载后会失效，需重新检查。
 
-默认安装源仍是该提交的 `github:` spec。如果设置里的「安装器安装源」填了 `.tgz` 的 https 地址或本地绝对路径，安装器会先下载/读取该 tgz，校验包名、版本和 `dsh.bundle.patch`，再交给插件管理器以 `file:` 安装；这条路径不会让 pnpm 再去 `git clone`。tarball 的包名必须是 `dk-dsh-installer`，版本必须与检查到的版本一致。
+默认安装不再把 `github:<commit>` 交给 pnpm。安装器用 `api.github.com` 读取该提交的递归文件树，逐个下载并校验 blob 的 Git SHA-1 和大小，在临时目录重建文件，再用 `npm pack --ignore-scripts` 离线打包，最后以 `file:<tgz>` 交给插件管理器。全程不执行 `git clone`、`git fetch`、`git ls-remote`，也不访问 `raw.githubusercontent.com` 或 `codeload.github.com`；TLS 证书校验保持开启。已校验的 blob 缓存在 `$DSH_HOME/dk-dsh-installer/tracking-cache/blobs`，下载中断后再次检查并重试会复用它们，只重新下载缺失或校验失败的文件。下载、校验或打包失败时不会触碰当前已安装的安装器。
 
-更新由 DSH 官方插件管理器安装并启用；不会代为批准构建脚本。更新本地链接或归档安装也会把来源换成官方 Git 提交。若提示重启，请完全退出并重新打开 DeepSeek Harness，不只是刷新页面；若无法确认结果或启用失败，请到 DSH 的 Plugins 页面查看已保存状态。不要同时从 Plugins 或 CLI 安装安装器。
+如果设置里的「安装器安装源」填了 `.tgz` 的 https 地址或本地绝对路径，安装器仍会先下载/读取该 tgz，校验包名、版本和 `dsh.bundle.patch`，再交给插件管理器以 `file:` 安装。tarball 的包名必须是 `dk-dsh-installer`，版本必须与检查到的版本一致。
+
+更新由 DSH 官方插件管理器安装并启用；不会代为批准构建脚本。更新后 profile 的来源会换成由官方提交生成的本地归档。页面会按插件管理器的结果区分已生效、需要重启、被覆盖或已保存但启用失败；若提示重启，请完全退出并重新打开 DeepSeek Harness，不只是刷新页面；若无法确认结果，请到 DSH 的 Plugins 页面查看已保存状态。不要同时从 Plugins 或 CLI 安装安装器。
 
 ## 数据
 
