@@ -33,15 +33,16 @@ import { commitEntryType, commitFile, extractCommit, localBranchTip } from './lo
 import {
   compareVersions,
   INSTALLER_PACKAGE,
+  INSTALLER_REPOSITORY,
   INSTALLER_VERSION,
   isFullCommit,
-  pinnedInstallerSpec,
   readUpstreamInstaller,
 } from './installer-update.js'
 import { CERTIFICATE_REASON, isCertificateFailure } from './tls.js'
 import { anonymousGithubAuth, createGithubAuth, publicGithubAuth } from './github-auth.js'
 import { activationState, attemptActivation, disposeActivation } from './activation.js'
 import { inspectPackage, readProfileLock } from './profile-resolution.js'
+import { registryPath } from './store.js'
 import {
   TrackingError,
   downloadTrackingBlobs,
@@ -719,20 +720,50 @@ async function installerTarballManifest(path, settings) {
   return manifest
 }
 
+const INSTALLER_DOWNLOAD_FAILURES = new Set([
+  'tracking-network',
+  'tracking-http',
+  'tracking-timeout',
+  'tracking-too-large',
+])
+
 /**
  * Resolve the spec handed to the DSH plugin manager for a self-update.
  *
- * The default stays the pinned GitHub commit. A configured `.tgz` URL or local
- * file is downloaded/validated first, so the update no longer requires pnpm to
- * run `git clone` against github.com.
+ * With no configured source, the checked commit is downloaded through
+ * `api.github.com`, verified and packed locally, so the update never needs Git
+ * access to github.com. A configured `.tgz` URL or local file is downloaded or
+ * read and validated first, exactly as before.
  * @param {any} settings - Installer settings.
  * @param {{ commit: string, version: string }} candidate - Checked Installer candidate.
  * @param {typeof fetch} fetchInstaller - Fetch implementation.
- * @returns {Promise<string>} `github:` or `file:` spec.
+ * @param {string} blobDir - Verified Git blob cache directory.
+ * @returns {Promise<string>} `file:` spec for the verified local archive.
  */
-async function installerInstallSpec(settings, candidate, fetchInstaller) {
+async function installerInstallSpec(settings, candidate, fetchInstaller, blobDir) {
   const configured = typeof settings.installerTarball === 'string' ? settings.installerTarball.trim() : ''
-  if (configured.length === 0) return pinnedInstallerSpec(candidate.commit)
+  if (configured.length === 0) {
+    let packed
+    try {
+      packed = await packGithubCommit({
+        fetchGitHub: fetchInstaller,
+        repository: INSTALLER_REPOSITORY,
+        sha: candidate.commit,
+        packageName: INSTALLER_PACKAGE,
+        version: candidate.version,
+        settings,
+        blobDir,
+      })
+    } catch (error) {
+      // A transport or HTTP failure is a download failure for the page; a
+      // certificate failure and API rate limiting keep their own reason codes.
+      if (error instanceof OperationError && INSTALLER_DOWNLOAD_FAILURES.has(error.code)) {
+        throw new OperationError('installer-source-failed', error.detail)
+      }
+      throw error
+    }
+    return `file:${packed.tarball}`
+  }
 
   let tarball
   if (/^https?:\/\//i.test(configured)) {
@@ -951,6 +982,109 @@ async function savedTrackingPackage(profile, packageName, tarball) {
 }
 
 /**
+ * Download one exact GitHub commit through `api.github.com`, verify every blob
+ * against the commit tree, rebuild the tree in a temporary directory and pack
+ * it offline. No git, raw.githubusercontent or codeload endpoint is used;
+ * verified blobs stay in the shared cache so a retry skips them, and npm
+ * lifecycle scripts never run.
+ * @param {{
+ *   fetchGitHub: typeof fetch,
+ *   repository: string,
+ *   sha: string,
+ *   packageName: string,
+ *   version: string,
+ *   settings: any,
+ *   blobDir: string,
+ * }} options - Commit and packaging options.
+ * @returns {Promise<Record<string, any>>} Successful npm pack result.
+ */
+async function packGithubCommit({ fetchGitHub, repository, sha, packageName, version, settings, blobDir }) {
+  const timeoutMs = Math.max(15000, settings.gitTimeoutMs * 3)
+  let temporary
+  try {
+    const entries = await readTrackingTree(fetchGitHub, repository, sha, timeoutMs)
+    if (!entries.some((entry) => entry.path === 'package.json')) {
+      throw new TrackingError('tracking-manifest-mismatch', 'the commit has no root package.json')
+    }
+    await downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs)
+    temporary = await mkdtemp(join(tmpdir(), 'dki-github-'))
+    await materializeTrackingTree(entries, blobDir, temporary)
+    const manifestResult = await readJson(join(temporary, 'package.json'))
+    if (!manifestResult.ok) {
+      throw new TrackingError('tracking-manifest-mismatch', 'the materialized commit has no readable package.json')
+    }
+    const manifest = manifestResult.value
+    if (manifest?.name !== packageName || manifest?.version !== version) {
+      throw new TrackingError(
+        'tracking-manifest-mismatch',
+        `the commit declares ${manifest?.name ?? 'no package'} ${manifest?.version ?? ''}, expected ${packageName} ${version}`,
+      )
+    }
+    const patches = bundlePatchFiles(manifest)
+    const treePaths = new Set(entries.map((entry) => entry.path))
+    for (const patch of patches) {
+      if (!treePaths.has(patch)) throw new TrackingError('tracking-bundle-invalid', `the commit does not include ${patch}`)
+    }
+    if (!trackingEntryExists(manifest, (path) => treePaths.has(path), (path) => entries.some((entry) => entry.path.startsWith(`${path}/`)))) {
+      throw new TrackingError('tracking-entry-missing', 'the commit does not include a declared package entry')
+    }
+
+    const archiveRoot = resolve(expandHome(settings.archiveRoot))
+    const directory = await uniqueArchiveDirectory(packageName, archiveRoot)
+    // API installs never run a build command, including the configured default.
+    const packed = await packRepo(
+      { dir: temporary, buildCommand: '' },
+      { ...settings, defaultBuildCommand: '' },
+      { archiveRoot, directoryName: basename(directory) },
+      { ignoreScripts: true },
+    )
+    if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
+    if (packed.manifest?.name !== packageName || packed.manifest?.version !== version) {
+      throw new OperationError('manifest-mismatch', 'the packed package does not match the checked name and version')
+    }
+    const archivePatches = bundlePatchFiles(packed.manifest)
+    const listing = await listTarballEntries(packed.tarball, settings.commandTimeoutMs)
+    if (!listing.ok) throw new OperationError(listing.reason, listing.detail)
+    for (const patch of archivePatches) {
+      if (!listing.entries.has(`package/${patch.split(sep).join('/')}`)) {
+        throw new OperationError('not-bundle', `the packed archive does not include ${patch}`)
+      }
+    }
+    const archiveEntries = [...listing.entries]
+    if (!trackingEntryExists(
+      packed.manifest,
+      (path) => listing.entries.has(`package/${path.split(sep).join('/')}`),
+      (path) => archiveEntries.some((entry) => entry.startsWith(`package/${path.split(sep).join('/')}/`)),
+    )) {
+      throw new OperationError('not-bundle', 'the packed archive does not include a declared package entry')
+    }
+    return packed
+  } catch (error) {
+    if (error instanceof TrackingError) {
+      throw new OperationError(
+        isCertificateFailure(error) ? CERTIFICATE_REASON : error.code,
+        error.resetAt === undefined ? error.detail : `${error.detail}. GitHub allows requests again at ${error.resetAt}`,
+      )
+    }
+    throw error
+  } finally {
+    await removeTrackingTree(temporary)
+  }
+}
+
+/**
+ * Cache root for verified Git blobs. The registry path is authoritative; a
+ * store mock or embedder without one falls back to the real DSH home.
+ * @param {any} store - Registry store.
+ * @returns {string} Shared blob cache directory.
+ */
+function githubCacheRoot(store) {
+  return trackingCacheRoot(
+    typeof store?.path === 'string' && store.path.length > 0 ? store.path : registryPath(),
+  )
+}
+
+/**
  * Resolve a user-supplied local source path and require it to be absolute.
  * @param {string} value - Path text.
  * @returns {string} Expanded absolute path.
@@ -1064,7 +1198,12 @@ export function createOperations(ctx, store, {
       if (!(await newerThanInstalled(candidate.version))) throw new OperationError('installer-check-required')
       const manager = ctx.get?.('pluginManager')
       if (typeof manager?.installBundle !== 'function') throw new OperationError('no-plugin-manager')
-      const spec = await installerInstallSpec(store.settings(), candidate, fetchInstaller)
+      const spec = await installerInstallSpec(
+        store.settings(),
+        candidate,
+        fetchInstaller,
+        githubCacheRoot(store),
+      )
       const result = await manager.installBundle(spec, {
         expected: { name: INSTALLER_PACKAGE, version: candidate.version }, enabled: true,
       })
@@ -1327,77 +1466,15 @@ export function createOperations(ctx, store, {
     }
     if (record.candidate?.sha !== sha) throw new OperationError('tracking-check-required', sha)
 
-    const timeoutMs = Math.max(15000, settings.gitTimeoutMs * 3)
-    const blobDir = trackingCacheRoot(store.path)
-    let temporary
-    let packed
-    try {
-      const entries = await readTrackingTree(fetchGitHub, record.repository, sha, timeoutMs)
-      if (!entries.some((entry) => entry.path === 'package.json')) {
-        throw new TrackingError('tracking-manifest-mismatch', 'the commit has no root package.json')
-      }
-      await downloadTrackingBlobs(fetchGitHub, record.repository, entries, blobDir, timeoutMs)
-      temporary = await mkdtemp(join(tmpdir(), 'dki-tracking-'))
-      await materializeTrackingTree(entries, blobDir, temporary)
-      const manifestResult = await readJson(join(temporary, 'package.json'))
-      if (!manifestResult.ok) {
-        throw new TrackingError('tracking-manifest-mismatch', 'the materialized commit has no readable package.json')
-      }
-      const manifest = manifestResult.value
-      if (manifest?.name !== packageName || manifest?.version !== record.candidate.version) {
-        throw new TrackingError(
-          'tracking-manifest-mismatch',
-          `the commit declares ${manifest?.name ?? 'no package'} ${manifest?.version ?? ''}, expected ${packageName} ${record.candidate.version}`,
-        )
-      }
-      const patches = bundlePatchFiles(manifest)
-      const treePaths = new Set(entries.map((entry) => entry.path))
-      for (const patch of patches) {
-        if (!treePaths.has(patch)) throw new TrackingError('tracking-bundle-invalid', `the commit does not include ${patch}`)
-      }
-      if (!trackingEntryExists(manifest, (path) => treePaths.has(path), (path) => entries.some((entry) => entry.path.startsWith(`${path}/`)))) {
-        throw new TrackingError('tracking-entry-missing', 'the commit does not include a declared package entry')
-      }
-
-      const archiveRoot = resolve(expandHome(settings.archiveRoot))
-      const directory = await uniqueArchiveDirectory(packageName, archiveRoot)
-      packed = await packRepo(
-        { dir: temporary, buildCommand: '' },
-        settings,
-        { archiveRoot, directoryName: basename(directory) },
-        { ignoreScripts: true },
-      )
-      if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
-      if (packed.manifest?.name !== packageName || packed.manifest?.version !== record.candidate.version) {
-        throw new OperationError('manifest-mismatch', 'the packed package does not match the checked name and version')
-      }
-      const archivePatches = bundlePatchFiles(packed.manifest)
-      const listing = await listTarballEntries(packed.tarball, settings.commandTimeoutMs)
-      if (!listing.ok) throw new OperationError(listing.reason, listing.detail)
-      for (const patch of archivePatches) {
-        if (!listing.entries.has(`package/${patch.split(sep).join('/')}`)) {
-          throw new OperationError('not-bundle', `the packed archive does not include ${patch}`)
-        }
-      }
-      const archiveEntries = [...listing.entries]
-      if (!trackingEntryExists(
-        packed.manifest,
-        (path) => listing.entries.has(`package/${path.split(sep).join('/')}`),
-        (path) => archiveEntries.some((entry) => entry.startsWith(`package/${path.split(sep).join('/')}/`)),
-      )) {
-        throw new OperationError('not-bundle', 'the packed archive does not include a declared package entry')
-      }
-    } catch (error) {
-      if (error instanceof TrackingError) {
-        throw new OperationError(
-          error.code,
-          error.resetAt === undefined ? error.detail : `${error.detail}. GitHub allows requests again at ${error.resetAt}`,
-        )
-      }
-      throw error
-    } finally {
-      await removeTrackingTree(temporary)
-    }
+    const packed = await packGithubCommit({
+      fetchGitHub,
+      repository: record.repository,
+      sha,
+      packageName,
+      version: record.candidate.version,
+      settings,
+      blobDir: githubCacheRoot(store),
+    })
 
     // Packaging may take a while; the confirmed local dependency must still be
     // the same archive before the profile is touched.

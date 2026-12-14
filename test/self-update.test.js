@@ -1,21 +1,59 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { apply, ROUTE_BASE } from '../index.js'
+import { authenticatedGithubFetch } from '../src/github-auth.js'
 import { createOperations } from '../src/operations.js'
 
+const repository = 'Dikui/dk-dsh-installer'
 const commit = '1234567890abcdef1234567890abcdef12345678'
 const name = 'dk-dsh-installer'
 const runningVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version
-const refUrl = 'https://api.github.com/repos/Dikui/dk-dsh-installer/git/ref/heads/main'
+const refUrl = `https://api.github.com/repos/${repository}/git/ref/heads/main`
 // The manifest is read through GitHub's contents API at the checked commit.
-const manifestUrl = (sha) => `https://api.github.com/repos/Dikui/dk-dsh-installer/contents/package.json?ref=${sha}`
+const manifestUrl = (sha) => `https://api.github.com/repos/${repository}/contents/package.json?ref=${sha}`
+const treeUrl = (sha) => `https://api.github.com/repos/${repository}/git/trees/${sha}?recursive=1`
+const blobUrl = (sha) => `https://api.github.com/repos/${repository}/git/blobs/${sha}`
 const contents = (value) => ({ content: Buffer.from(JSON.stringify(value)).toString('base64'), encoding: 'base64' })
 const ref = (sha) => ({ ref: 'refs/heads/main', object: { sha, type: 'commit' } })
-const manifest = (version) => ({ name, version, dsh: { bundle: { patch: './cordis.patch.yml' } } })
+const manifest = (version) => ({
+  name,
+  version,
+  private: true,
+  type: 'module',
+  exports: { '.': './index.js', './client': './client.js', './package.json': './package.json' },
+  files: ['index.js', 'client.js', 'src/*.js', 'cordis.patch.yml', 'docs', 'locale'],
+  dsh: { bundle: { patch: './cordis.patch.yml' } },
+})
+
+function gitBlobSha(content) {
+  return createHash('sha1').update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest('hex')
+}
+
+/** One upstream Installer commit: manifest plus a tree of regular blobs. */
+function installerCommit(version) {
+  const files = new Map([
+    ['package.json', JSON.stringify(manifest(version), null, 2)],
+    ['index.js', `export const version = ${JSON.stringify(version)}\n`],
+    ['client.js', 'export const client = true\n'],
+    ['src/example.js', 'export const example = true\n'],
+    ['cordis.patch.yml', ''],
+    ['docs/GUIDE.md', '# guide\n'],
+    ['locale/en.json', '{}\n'],
+  ])
+  const entries = []
+  const blobs = new Map()
+  for (const [path, content] of files) {
+    const sha = gitBlobSha(content)
+    entries.push({ path, mode: '100644', type: 'blob', sha, size: Buffer.byteLength(content) })
+    blobs.set(sha, content)
+  }
+  return { manifest: manifest(version), entries, blobs }
+}
 
 async function tempProfile(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dki-self-'))
@@ -37,14 +75,20 @@ async function installerTarball(t, version = '90.0.0') {
   return path
 }
 
-async function fixture(t, { repos = [], settings = {}, tarball } = {}) {
+async function fixture(t, {
+  repos = [], settings = {}, tarball, failBlobsOnce = [], authenticate = false, treeError,
+} = {}) {
   const profile = await tempProfile(t)
   const requests = []
+  const headers = []
   const calls = []
   const upstream = { commit, manifest: manifest('90.0.0') }
+  const treeBlobs = new Map()
+  const failOnce = new Set(failBlobsOnce)
   // Fake GitHub's fixed endpoints and DSH's profile mutation service; no live requests or installs.
   const fetchInstaller = async (url, options) => {
     requests.push(url)
+    headers.push(options.headers)
     if (tarball !== undefined && url === tarball.url) {
       assert.equal(options.redirect, 'follow')
       return new Response(await readFile(tarball.path))
@@ -53,27 +97,56 @@ async function fixture(t, { repos = [], settings = {}, tarball } = {}) {
     assert.ok(options.signal instanceof AbortSignal)
     if (url === refUrl) return Response.json(ref(upstream.commit))
     if (url === manifestUrl(upstream.commit)) return Response.json(contents(upstream.manifest))
+    if (url === treeUrl(upstream.commit)) {
+      if (treeError !== undefined) throw treeError
+      const data = installerCommit(upstream.manifest.version)
+      for (const entry of data.entries) treeBlobs.set(entry.sha, data.blobs.get(entry.sha))
+      return Response.json({ sha: upstream.commit, truncated: false, tree: data.entries })
+    }
+    const blob = /\/git\/blobs\/([a-f0-9]{40})$/.exec(url)
+    if (blob !== null) {
+      if (failOnce.delete(blob[1])) return Response.json({ message: 'temporary server failure' }, { status: 500 })
+      const content = treeBlobs.get(blob[1])
+      if (content === undefined) return Response.json({ message: 'Not Found' }, { status: 404 })
+      return Response.json({
+        sha: blob[1],
+        size: Buffer.byteLength(content),
+        encoding: 'base64',
+        content: Buffer.from(content).toString('base64'),
+      })
+    }
     throw new Error(`Unexpected URL: ${url}`)
   }
   const manager = {
+    application: 'restart-required',
     async installBundle(spec, options) {
       calls.push({ spec, options })
-      return { changed: true, application: 'restart-required', version: options.expected.version }
+      return { changed: true, application: manager.application, version: options.expected.version }
     },
   }
   const ctx = { get: (service) => service === 'pluginManager' ? manager : undefined }
   const archiveRoot = join(profile, 'archive')
   const store = {
+    path: join(profile, 'dk-dsh-installer', 'registry.json'),
     repos: () => repos,
     settings: () => ({ gitTimeoutMs: 5000, commandTimeoutMs: 60000, archiveRoot, ...settings }),
   }
-  const create = () => createOperations(ctx, store, { fetchInstaller })
-  return { operations: create(), requests, calls, upstream, manager, create, profile }
+  const token = 't'.repeat(40)
+  const transport = authenticate
+    ? authenticatedGithubFetch(fetchInstaller, { resolveToken: async () => ({ authenticated: true, token }) })
+    : fetchInstaller
+  const create = () => createOperations(ctx, store, { fetchInstaller: transport })
+  return { operations: create(), requests, headers, calls, upstream, manager, create, profile, token }
 }
 
-// Small spec: a check only offers the pinned version; only the independent action installs it.
+function tarballManifest(tarball) {
+  return JSON.parse(execFileSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8' }))
+}
+
+// A check only offers the version; the independent action downloads that exact
+// commit through api.github.com, verifies it, packs it locally and installs the file.
 test('only an explicit Installer update installs the version checked at the official full commit', async (t) => {
-  const { operations, requests, calls } = await fixture(t)
+  const { operations, requests, calls } = await fixture(t, { settings: { defaultBuildCommand: 'exit 1' } })
   const { installer } = await operations.checkInstaller()
   assert.deepEqual(installer, { version: runningVersion, status: 'update-available', candidate: { version: '90.0.0', commit } })
   assert.deepEqual(requests, [refUrl, manifestUrl(commit)])
@@ -81,11 +154,32 @@ test('only an explicit Installer update installs the version checked at the offi
 
   const result = await operations.updateInstaller(commit)
   assert.deepEqual(result.installer.lastUpdate, { status: 'restart-required', targetVersion: '90.0.0' })
-  assert.deepEqual(calls, [{
-    spec: `github:Dikui/dk-dsh-installer#${commit}`,
-    options: { expected: { name, version: '90.0.0' }, enabled: true },
-  }])
-  assert.deepEqual(requests, [refUrl, manifestUrl(commit)], 'a click never looks up a different tip')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].spec, /^file:.*\/dk-dsh-installer-90\.0\.0\.tgz$/)
+  assert.deepEqual(calls[0].options, { expected: { name, version: '90.0.0' }, enabled: true })
+  assert.deepEqual(tarballManifest(calls[0].spec.slice(5)), manifest('90.0.0'))
+  assert.equal(requests[0], refUrl)
+  assert.equal(requests[1], manifestUrl(commit))
+  assert.equal(requests[2], treeUrl(commit), 'the install reads the tree of the checked commit')
+  for (const url of requests) assert.equal(new URL(url).hostname, 'api.github.com')
+  const bucketBlobs = new Set(installerCommit('90.0.0').entries.map((entry) => entry.sha))
+  assert.deepEqual(
+    new Set(requests.slice(3).map((url) => url.slice(blobUrl('').length))),
+    bucketBlobs,
+    'every verified blob of the checked commit is downloaded from the API',
+  )
+  assert.equal(requests.some((url) => /raw\.githubusercontent\.com|codeload\.github\.com/.test(url)), false)
+  assert.equal(requests.some((url) => /^https:\/\/github\.com\//.test(url)), false, 'the install never touches github.com')
+})
+
+// The same optional token and quota mechanism used by tracking must cover the
+// tree and blob requests of an Installer update.
+test('the Installer API update reuses the configured GitHub token', async (t) => {
+  const { operations, headers, token } = await fixture(t, { authenticate: true })
+  await operations.checkInstaller()
+  await operations.updateInstaller(commit)
+  assert.ok(headers.length > 3)
+  for (const value of headers) assert.equal(new Headers(value).get('authorization'), `Bearer ${token}`)
 })
 
 // Small spec: a configured tarball URL replaces the GitHub clone as the install source.
@@ -127,8 +221,10 @@ test('checking again after a staged install preserves restart status but still c
   const { operations, requests, calls, upstream } = await fixture(t)
   await operations.checkInstaller()
   await operations.updateInstaller(commit)
+  const afterInstall = requests.length
+  assert.ok(afterInstall > 2)
   assert.equal((await operations.checkInstaller()).installer.lastUpdate.status, 'restart-required')
-  assert.deepEqual(requests, [refUrl, manifestUrl(commit), refUrl, manifestUrl(commit)])
+  assert.deepEqual(requests.slice(afterInstall), [refUrl, manifestUrl(commit)])
   upstream.commit = 'malformed'
   const afterFailure = (await operations.checkInstaller()).installer
   assert.equal(afterFailure.status, 'check-error')
@@ -138,6 +234,59 @@ test('checking again after a staged install preserves restart status but still c
   upstream.commit = '2'.repeat(40)
   upstream.manifest.version = '91.0.0'
   assert.deepEqual((await operations.checkInstaller()).installer.candidate, { commit: upstream.commit, version: '91.0.0' })
+})
+
+// A failed download must leave the profile untouched, and a verified blob is
+// never downloaded twice across the retry.
+test('an interrupted download keeps the running Installer and reuses verified blobs', async (t) => {
+  const failed = installerCommit('90.0.0').entries.find((entry) => entry.path === 'src/example.js').sha
+  const { operations, requests, calls, profile } = await fixture(t, { failBlobsOnce: [failed] })
+  await operations.checkInstaller()
+  await assert.rejects(operations.updateInstaller(commit), (error) => {
+    assert.equal(error.code, 'installer-source-failed')
+    assert.match(error.detail, /HTTP 500/)
+    return true
+  })
+  assert.deepEqual(calls, [], 'a failed download must not reach the plugin manager')
+  assert.deepEqual(
+    JSON.parse(await readFile(join(profile, 'package.json'), 'utf8')).dependencies,
+    { [name]: 'file:installer.tgz' },
+    'the installed Installer dependency is unchanged',
+  )
+
+  const recheck = await operations.checkInstaller()
+  assert.deepEqual(recheck.installer.candidate, { commit, version: '90.0.0' })
+  const retryStart = requests.length
+  await operations.updateInstaller(commit)
+  assert.deepEqual(
+    requests.slice(retryStart).filter((url) => url.includes('/git/blobs/')),
+    [blobUrl(failed)],
+    'only the blob that failed is downloaded again',
+  )
+  assert.equal(calls.length, 1)
+})
+
+// Node puts the OpenSSL text in the fetch cause; the page must still recognise
+// a certificate failure and refuse the update before touching the profile.
+test('a certificate failure while downloading is reported and leaves the Installer intact', async (t) => {
+  const treeError = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('unable to get local issuer certificate'), {
+      code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    }),
+  })
+  const { operations, calls } = await fixture(t, { treeError })
+  await operations.checkInstaller()
+  await assert.rejects(operations.updateInstaller(commit), { code: 'tls-certificate' })
+  assert.deepEqual(calls, [])
+})
+
+// The page must distinguish an applied update from one that needs a restart.
+test('the Installer reports the plugin manager applied state', async (t) => {
+  const { operations, manager } = await fixture(t)
+  manager.application = 'applied'
+  await operations.checkInstaller()
+  const { installer } = await operations.updateInstaller(commit)
+  assert.deepEqual(installer.lastUpdate, { status: 'applied', targetVersion: '90.0.0' })
 })
 
 // Small spec: an old panel's update can outlive a Host reload; later requests wait and then run.

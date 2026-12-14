@@ -96,6 +96,23 @@ function rateLimitReset(response) {
 }
 
 /**
+ * Include a fetch cause in the detail so a certificate-chain failure stays
+ * recognisable after the transport error is wrapped. Node reports most TLS
+ * failures as `fetch failed` with the OpenSSL text only in `cause`.
+ * @param {unknown} error - Transport failure.
+ * @returns {string} Message plus nested cause text.
+ */
+function networkErrorDetail(error) {
+  if (!(error instanceof Error)) return String(error)
+  const cause = error.cause
+  if (cause === undefined || cause === null) return error.message
+  const text = cause instanceof Error
+    ? [cause.message, cause.code].filter((part) => typeof part === 'string' && part.length > 0).join(' ')
+    : String(cause)
+  return text.length > 0 ? `${error.message}: ${text}` : error.message
+}
+
+/**
  * Read one JSON document from `api.github.com`, distinguishing an exhausted
  * anonymous quota from an ordinary HTTP or transport failure.
  * @param {typeof fetch} fetchGitHub - Fetch implementation.
@@ -114,7 +131,7 @@ async function requestJson(fetchGitHub, url, { timeoutMs, headers = {} }) {
   } catch (error) {
     throw new TrackingError(
       error?.name === 'TimeoutError' ? 'tracking-timeout' : 'tracking-network',
-      `${url}: ${error instanceof Error ? error.message : String(error)}`,
+      `${url}: ${networkErrorDetail(error)}`,
     )
   }
   const declared = Number(response.headers?.get?.('content-length'))
