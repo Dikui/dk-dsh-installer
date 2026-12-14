@@ -7,7 +7,7 @@
 - **概览**：已登记仓库、可更新、需要处理和未安装的数量。
 - **一键更新**：重新检查来源，只更新当前 profile 里已登记、已安装且安装来源与记录匹配的其他插件；不会检查或更新安装器。远端和本地 git 都按登记时选择的分支比较提交，旧 tgz 登记比较归档摘要；内容未变就跳过，不要求版本号变化。某项失败时继续更新其他项。结果会提示失败原因和需重启的数量。没有匹配记录的插件可以先单独更新或重装。
 - **检查更新**：只检查已登记的其他插件；远端只 fetch 所选分支，本地只读所选分支的提交。
-- **安装器版本**：页头显示当前运行版本。「检查安装器更新」只检查安装器本身，无需登记；仅发现更高版本时显示「更新安装器」。自动检查仍会分别检查两类更新。
+- **安装器版本**：页头显示当前运行版本。「检查安装器更新」只检查安装器本身，无需登记；发现更高版本或同版本下 main 有新提交时显示「更新安装器」。自动检查仍会分别检查两类更新。
 - **设置**：归档目录、克隆缓存目录（checkoutRoot）、扫描目录、git/命令超时、默认构建命令、自动检测间隔（分钟，0 关闭）、Git CA 文件、HTTPS 代理、跳过 TLS 校验、安装器安装源。设置页同时显示当前 GitHub token 状态；token 只能通过文件或环境变量配置，不经过设置页，也不写入登记表。
 - **登记新插件**：地址栏接受 git 地址（HTTPS/SSH）或本地 git 仓库的绝对路径，登记时选择并保存分支。
   - 远端地址可指定分支（默认 `main`）。
@@ -124,7 +124,7 @@ CA 文件、代理和跳过校验只作用于安装器自己启动的 git/npm �
 
 ## 更新安装器自身
 
-安装器只信任 GitHub 上 `Dikui/dk-dsh-installer` 的 `main`。检查先用 `api.github.com` 读取分支的完整提交哈希，再用同一个 `api.github.com` 的 contents 接口读取该提交的 `package.json`；不再请求 `raw.githubusercontent.com`。点「更新安装器」只安装最后一次检查通过的更高版本和对应提交，不使用登记表、自定义来源或构建命令。候选在安装器 Host 重载后会失效，需重新检查。
+安装器只信任 GitHub 上 `Dikui/dk-dsh-installer` 的 `main`。检查先用 `api.github.com` 读取分支的完整提交哈希，再用同一个 `api.github.com` 的 contents 接口读取该提交的 `package.json`；不再请求 `raw.githubusercontent.com`。默认打包时将已校验的提交写入包清单 `dshInstallerCommit`。同版本时用 GitHub Compare 判断 main 是否领先，只有可快进时才提供更新。本地领先、分叉或上游版本更低时不覆盖；旧包缺少 SHA 时可经二次确认「同步到 main」。自定义 tgz 仅按版本更新。候选在安装器 Host 重载后会失效，需重新检查。
 
 默认安装不再把 `github:<commit>` 交给 pnpm。安装器用 `api.github.com` 读取该提交的递归文件树，逐个下载并校验 blob 的 Git SHA-1 和大小，在临时目录重建文件，再用 `npm pack --ignore-scripts` 离线打包，最后以 `file:<tgz>` 交给插件管理器。全程不执行 `git clone`、`git fetch`、`git ls-remote`，也不访问 `raw.githubusercontent.com` 或 `codeload.github.com`；TLS 证书校验保持开启。已校验的 blob 缓存在 `$DSH_HOME/dk-dsh-installer/tracking-cache/blobs`，下载中断后再次检查并重试会复用它们，只重新下载缺失或校验失败的文件。下载、校验或打包失败时不会触碰当前已安装的安装器。
 

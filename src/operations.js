@@ -31,7 +31,7 @@ import {
 } from './git.js'
 import { commitEntryType, commitFile, extractCommit, localBranchTip } from './local-git.js'
 import {
-  compareVersions,
+  compareVersions, compareInstallerCommits, INSTALLER_COMMIT,
   INSTALLER_PACKAGE,
   INSTALLER_REPOSITORY,
   INSTALLER_VERSION,
@@ -1031,6 +1031,11 @@ async function packGithubCommit({ fetchGitHub, repository, sha, packageName, ver
 
     const archiveRoot = resolve(expandHome(settings.archiveRoot))
     const directory = await uniqueArchiveDirectory(packageName, archiveRoot)
+    // Keep provenance with the installed package, not a separate, potentially stale registry.
+    const selfUpdate = packageName === INSTALLER_PACKAGE && repository === INSTALLER_REPOSITORY
+    if (selfUpdate) {
+      await writeFile(join(temporary, 'package.json'), JSON.stringify({ ...manifest, dshInstallerCommit: sha }, null, 2))
+    }
     // API installs never run a build command, including the configured default.
     const packed = await packRepo(
       { dir: temporary, buildCommand: '' },
@@ -1041,6 +1046,9 @@ async function packGithubCommit({ fetchGitHub, repository, sha, packageName, ver
     if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
     if (packed.manifest?.name !== packageName || packed.manifest?.version !== version) {
       throw new OperationError('manifest-mismatch', 'the packed package does not match the checked name and version')
+    }
+    if (selfUpdate && packed.manifest.dshInstallerCommit !== sha) {
+      throw new OperationError('manifest-mismatch', 'the packed Installer revision does not match the checked commit')
     }
     const archivePatches = bundlePatchFiles(packed.manifest)
     const listing = await listTarballEntries(packed.tarball, settings.commandTimeoutMs)
@@ -1119,7 +1127,10 @@ export function createOperations(ctx, store, {
   }
   const busy = new Set()
   const profileDir = resolve(profileDirectory(ctx))
-  let installer = { version: INSTALLER_VERSION, status: 'unchecked' }
+  const running = { version: INSTALLER_VERSION, ...(INSTALLER_COMMIT && { commit: INSTALLER_COMMIT }) }
+  let installer = { ...running, status: 'unchecked' }
+  let checkedSource
+  let stagedCommit
   let lastInstall
   let checkingRepos = false
 
@@ -1149,23 +1160,38 @@ export function createOperations(ctx, store, {
   const exclusiveMutation = (run) => lock(true, run)
 
   const setInstaller = (status, extra) => (installer = {
-    version: INSTALLER_VERSION, status, ...extra,
+    ...running, status, ...extra,
     ...(lastInstall === undefined ? {} : { lastUpdate: lastInstall }),
   })
 
   // Use both the running version and the profile's on-disk version as lower bounds:
   // the manager can save an update without reloading this Host until a restart.
-  const savedInstallerVersion = async () => {
+  const installerSource = async () => {
     const result = await readJson(join(profileDir, 'node_modules', INSTALLER_PACKAGE, 'package.json'))
-    if (!result.ok && result.reason === 'no-manifest') return INSTALLER_VERSION
-    if (!result.ok || result.value?.name !== INSTALLER_PACKAGE) throw new Error('could not read the saved Installer manifest')
-    return result.value.version
+    if (result.ok ? result.value?.name !== INSTALLER_PACKAGE : result.reason !== 'no-manifest') {
+      throw new Error('could not read the saved Installer manifest')
+    }
+    const saved = result.ok ? result.value : null
+    const version = saved ? saved.version : running.version
+    const commit = saved ? saved.dshInstallerCommit : running.commit
+    return { version, commit: isFullCommit(commit) ? commit : undefined, tarball: store.settings().installerTarball?.trim() || '' }
   }
 
-  const newerThanInstalled = async (version) => {
-    const savedVersion = await savedInstallerVersion()
-    return [INSTALLER_VERSION, savedVersion, lastInstall?.targetVersion ?? INSTALLER_VERSION]
-      .map((installed) => compareVersions(version, installed)).every((order) => order > 0)
+  const assessInstaller = async (source, candidate) => {
+    const order = Math.min(...[running.version, source.version, lastInstall?.targetVersion ?? running.version]
+      .map((version) => compareVersions(candidate.version, version)))
+    if (order > 0) return { status: 'update-available', candidate }
+    const info = { upstream: candidate, saved: { version: source.version, commit: source.commit } }
+    if (order < 0) return { ...info, status: 'older' }
+    if (source.tarball) return { ...info, status: 'custom-source' }
+    if (lastInstall && (source.version !== lastInstall.targetVersion || source.commit !== stagedCommit)) {
+      return { ...info, status: 'current' }
+    }
+    if (compareVersions(source.version, candidate.version) !== 0) return { ...info, status: 'current' }
+    if (!source.commit) return { ...info, status: 'unknown', candidate }
+    if (source.commit === candidate.commit) return { ...info, status: 'current' }
+    const relation = await compareInstallerCommits(fetchInstaller, source.commit, candidate.commit)
+    return relation === 'ahead' ? { ...info, status: 'new-commit', candidate } : { ...info, status: relation }
   }
 
   const checkInstaller = mutation(async () => {
@@ -1174,11 +1200,9 @@ export function createOperations(ctx, store, {
     try {
       const { commit, manifest } = await readUpstreamInstaller(fetchInstaller)
       bundlePatchFiles(manifest)
-      if (await newerThanInstalled(manifest.version)) {
-        setInstaller('update-available', { candidate: { version: manifest.version, commit } })
-      } else {
-        setInstaller('current')
-      }
+      checkedSource = await installerSource()
+      const { status, ...extra } = await assessInstaller(checkedSource, { version: manifest.version, commit })
+      setInstaller(status, extra)
     } catch (error) {
       const detail = String(error?.detail ?? error?.message ?? error).slice(-1000)
       setInstaller('check-error', {
@@ -1189,13 +1213,19 @@ export function createOperations(ctx, store, {
     return { installer }
   })
 
-  const updateInstaller = exclusiveMutation(async (commit) => {
+  const updateInstaller = exclusiveMutation(async (commit, syncUnknown = false) => {
     if (!isFullCommit(commit)) throw new OperationError('invalid-request', 'a full commit is required')
     const candidate = installer.candidate
-    if (candidate?.commit !== commit) throw new OperationError('installer-check-required')
+    if (candidate?.commit !== commit || (installer.status === 'unknown' && syncUnknown !== true)) throw new OperationError('installer-check-required')
     setInstaller('installing')
     try {
-      if (!(await newerThanInstalled(candidate.version))) throw new OperationError('installer-check-required')
+      const assertUnchanged = async () => {
+        const source = await installerSource()
+        if (source.version !== checkedSource.version || source.commit !== checkedSource.commit || source.tarball !== checkedSource.tarball) {
+          throw new OperationError('installer-check-required')
+        }
+      }
+      await assertUnchanged()
       const manager = ctx.get?.('pluginManager')
       if (typeof manager?.installBundle !== 'function') throw new OperationError('no-plugin-manager')
       const spec = await installerInstallSpec(
@@ -1204,6 +1234,7 @@ export function createOperations(ctx, store, {
         fetchInstaller,
         githubCacheRoot(store),
       )
+      await assertUnchanged()
       const result = await manager.installBundle(spec, {
         expected: { name: INSTALLER_PACKAGE, version: candidate.version }, enabled: true,
       })
@@ -1216,6 +1247,7 @@ export function createOperations(ctx, store, {
         }
         throw new OperationError(result?.pendingBuilds?.length ? 'installer-build-approval' : 'install-failed', detail)
       }
+      stagedCommit = checkedSource.tarball ? undefined : commit
       lastInstall = { status: result.application, targetVersion: candidate.version }
       return { installer: setInstaller('current') }
     } catch (error) {

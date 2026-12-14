@@ -26,7 +26,16 @@ window.__ModuleLoader__.load({
         updateInstaller: 'Update Installer',
         installerInstalling: 'Updating Installer…',
         installerAvailable: 'Installer update available:',
-        installerCurrent: 'No newer Installer version is available.',
+        installerCurrent: 'Installer is up to date.',
+        installerCommit: 'New upstream commit:',
+        installerUnknown: 'Local commit unknown. Upstream:',
+        installerSync: 'Sync to main',
+        installerConfirm: 'This replaces the local Installer and may overwrite unmerged changes. Sync to this commit?',
+        installerBehind: 'Local commit is ahead. Upstream:',
+        installerDiverged: 'Histories diverged. No update offered. Upstream:',
+        installerOlder: 'Older upstream version. Downgrade blocked:',
+        installerCustom: 'Custom source uses version checks only. Upstream:',
+        installerSaved: 'Installed:',
         installerCheckError: 'Could not check for Installer updates.',
         installerUpdateError: 'Could not confirm the Installer update. Check again or review Plugins in DSH.',
         installerRestart: 'Restart DeepSeek Harness to use Installer',
@@ -239,7 +248,16 @@ window.__ModuleLoader__.load({
         updateInstaller: '更新安装器',
         installerInstalling: '正在更新安装器…',
         installerAvailable: '安装器可更新至：',
-        installerCurrent: '没有可用的更高版本。',
+        installerCurrent: '安装器已是最新。',
+        installerCommit: '上游有新提交：',
+        installerUnknown: '本地提交未知。上游：',
+        installerSync: '同步到 main',
+        installerConfirm: '这会替换本地安装器，可能覆盖未合并的修改。确认同步到以下提交？',
+        installerBehind: '本地提交领先，上游：',
+        installerDiverged: '提交历史已分叉，不覆盖本地版本。上游：',
+        installerOlder: '上游版本较低，不降级：',
+        installerCustom: '自定义安装源仅按版本检查。上游：',
+        installerSaved: '已安装：',
         installerCheckError: '无法检查安装器更新。',
         installerUpdateError: '无法确认安装器更新结果。请重新检查或查看 DSH 的插件页面。',
         installerRestart: '完全退出并重新打开 DeepSeek Harness 后使用安装器',
@@ -1206,14 +1224,14 @@ window.__ModuleLoader__.load({
         }
       }, [post, reloadAfter])
 
-      const updateInstaller = useCallback(async (commit) => {
+      const updateInstaller = useCallback(async (commit, syncUnknown = false) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
         updatingInstallerRef.current = true
         setUpdatingInstaller(true)
         setInstallerError(null)
         setNotice(null)
         try {
-          const result = await post('update-installer', { commit })
+          const result = await post('update-installer', syncUnknown ? { commit, syncUnknown } : { commit })
           setData((current) => (current === null ? current : { ...current, installer: result.installer }))
           await reloadAfter()
           notify(tr('toastInstalled'))
@@ -1270,7 +1288,14 @@ window.__ModuleLoader__.load({
       const lastUpdate = installer?.lastUpdate
       const installerTlsFailure = installer?.status === 'check-error' && installer?.reason === 'tls-certificate'
       const installerErrorTlsFailure = installerError?.reason === 'tls-certificate'
+      const revision = (item) => `v${item.version}${item.commit ? ` · ${item.commit.slice(0, 7)}` : ''}`
+      const sync = installer?.status === 'unknown'
+      const label = {
+        'new-commit': 'installerCommit', unknown: 'installerUnknown', behind: 'installerBehind',
+        diverged: 'installerDiverged', older: 'installerOlder', 'custom-source': 'installerCustom',
+      }[installer?.status]
       const installerStatus = [
+        installer?.saved && revision(installer.saved) !== revision(installer) ? `${tr('installerSaved')} ${revision(installer.saved)}` : null,
         lastUpdate?.status === 'restart-required' ? `${tr('installerRestart')} v${lastUpdate.targetVersion}.`
           : lastUpdate?.status === 'applied' ? `${tr('installerApplied')} v${lastUpdate.targetVersion}.`
             : lastUpdate?.status === 'overridden' ? `${tr('installerOverridden')} v${lastUpdate.targetVersion}.`
@@ -1278,7 +1303,8 @@ window.__ModuleLoader__.load({
         updatingInstaller ? tr('installerInstalling')
           : installerError !== null ? `${tr('installerUpdateError')} ${installerError.message}`
             : installer?.status === 'check-error' ? `${tr('installerCheckError')} ${installer.detail ?? ''}`
-              : candidate ? `${tr('installerAvailable')} v${candidate.version}`
+              : label ? `${tr(label)} ${revision(installer.upstream)}`
+                : candidate ? `${tr('installerAvailable')} ${revision(candidate)}`
                 : installer?.status === 'current' && !lastUpdate ? tr('installerCurrent') : null,
       ].filter(Boolean).join('\n')
       const skipTlsVerify = data?.settings?.skipTlsVerify === true
@@ -1339,7 +1365,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dki-header-meta' },
             h('div', { className: 'dki-muted dki-update-hint' }, tr('batchHint')),
             h('div', { className: 'dki-update-actions' },
-              installer?.version ? h('span', { className: 'dki-version' }, `${tr('installerVersion')} v${installer.version}`) : null,
+              installer?.version ? h('span', { className: 'dki-version' }, `${tr('installerVersion')} ${revision(installer)}`) : null,
               h('button', {
                 type: 'button',
                 className: 'dki-btn',
@@ -1353,8 +1379,15 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'dki-btn',
                 disabled: updateActionsDisabled || confirm !== null,
-                onClick: () => { void updateInstaller(candidate.commit) },
-              }, tr('updateInstaller')) : null),
+                onClick: () => {
+                  if (!sync) return void updateInstaller(candidate.commit)
+                  setConfirm({
+                    title: tr('installerSync'), label: tr('installerSync'), danger: true,
+                    body: `${tr('installerConfirm')}\n${candidate.commit}`,
+                    run: () => updateInstaller(candidate.commit, true),
+                  })
+                },
+              }, tr(sync ? 'installerSync' : 'updateInstaller')) : null),
             h('div', {
               className: 'dki-muted dki-update-hint dki-installer-status',
               ...(installerStatus ? { role: 'status' } : {}),

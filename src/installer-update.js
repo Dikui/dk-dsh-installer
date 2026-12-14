@@ -2,6 +2,7 @@ import manifest from '../package.json' with { type: 'json' }
 
 export const INSTALLER_PACKAGE = manifest.name
 export const INSTALLER_VERSION = manifest.version
+export const INSTALLER_COMMIT = isFullCommit(manifest.dshInstallerCommit) ? manifest.dshInstallerCommit : undefined
 export const INSTALLER_REPOSITORY = 'Dikui/dk-dsh-installer'
 const MAIN = 'refs/heads/main'
 const MAX_RESPONSE_BYTES = 64 * 1024
@@ -79,6 +80,17 @@ async function getJson(fetchInstaller, url, signal, headers = {}) {
   } finally {
     await reader.cancel()
   }
+}
+
+export async function compareInstallerCommits(fetchInstaller, base, head) {
+  if (!isFullCommit(base) || !isFullCommit(head)) throw new Error('Invalid Installer revision')
+  // GitHub only sends file patches on page one. The comparison status spans all pages.
+  const url = `https://api.github.com/repos/${INSTALLER_REPOSITORY}/compare/${base}...${head}?per_page=1&page=2`
+  const result = await getJson(fetchInstaller, url, AbortSignal.timeout(TIMEOUT_MS))
+  if (result?.base_commit?.sha !== base || !['ahead', 'behind', 'diverged'].includes(result.status)) {
+    throw new Error('Invalid Installer commit comparison')
+  }
+  return result.status
 }
 
 /**
