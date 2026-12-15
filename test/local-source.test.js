@@ -111,7 +111,7 @@ async function localFixture(t) {
     defaultBuildCommand: '',
     autoCheckMinutes: 0,
   })
-  return { operations, calls, repo, archive, out, base, profile, store }
+  return { operations, calls, repo, archive, out, base, profile, store, manager }
 }
 
 /** @returns {Promise<Record<string, string>>} Selected tarball entries by package-relative path. */
@@ -124,6 +124,48 @@ async function tarballFiles(tarball) {
   }
   return files
 }
+
+test('missing runtime exports stop installation before changing the profile, even with an icon', async t => {
+  const { operations, repo, calls } = await localFixture(t)
+  const path = join(repo, 'package.json')
+  const manifest = JSON.parse(await readFile(path, 'utf8'))
+  manifest.scripts = { build: 'node build.js' }
+  manifest.exports = { '.': { types: './index.js', import: './dist/host.js' }, './client': './dist/client.js', './icon': './icon.svg' }
+  await writeFile(join(repo, 'icon.svg'), '<svg/>')
+  await writeFile(path, JSON.stringify(manifest))
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'declare compiled entry points')
+  const { repo: entry } = await operations.register({ path: repo })
+  assert.equal(entry.buildSuggested, true)
+  await assert.rejects(operations.install(entry.id), { code: 'missing-runtime-entry', detail: 'dist/host.js, dist/client.js' })
+  await mkdir(join(repo, 'dist'))
+  await writeFile(join(repo, 'dist/host.js'), 'export {}')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'host only')
+  await assert.rejects(operations.install(entry.id), { code: 'missing-runtime-entry', detail: 'dist/client.js' })
+  assert.equal(calls.length, 0)
+  await writeFile(join(repo, 'dist/client.js'), 'export {}')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'complete build')
+  assert.equal((await operations.install(entry.id)).repo.status, 'current')
+})
+
+test('an external archive replacement shows the actual disk version without assuming a commit', async t => {
+  const { operations, repo, profile } = await localFixture(t)
+  const { repo: entry } = await operations.register({ path: repo })
+  await operations.install(entry.id)
+  const path = join(profile, 'package.json')
+  const manifest = JSON.parse(await readFile(path, 'utf8'))
+  manifest.dependencies[entry.packageName] = 'file:other.tgz'
+  await writeFile(path, JSON.stringify(manifest))
+  await writeFile(join(profile, 'node_modules', entry.packageName, 'package.json'), JSON.stringify({ name: entry.packageName, version: '2.0.3' }))
+  const [changed] = (await operations.list()).repos
+  assert.equal(changed.archiveMismatch, true)
+  assert.equal(changed.installedVersion, '2.0.3')
+  assert.equal(changed.packageVersion, '0.0.1')
+  assert.equal(changed.tracked, false)
+  assert.equal(changed.batchEligible, false)
+})
 
 // Small spec: a local git working tree is a first-class source, not a remote URL.
 test('registers and installs a local git repository that has no remotes', async (t) => {
@@ -301,4 +343,119 @@ test('legacy local entries without a branch keep working through the checked-out
   const installed = await operations.install('legacy-local')
   assert.equal(installed.install.commit, git(repo, 'rev-parse', 'main'))
   assert.equal((await stat(join(repo, 'package.json'))).isFile(), true)
+})
+
+// Medium: a tracked update first records the archive it installed; when the
+// next update is half-written and then fails, that recorded archive comes back
+// instead of leaving the profile on the failed replacement.
+async function recordedUpdate(t) {
+  const fixture = await localFixture(t)
+  const { operations, calls, repo } = fixture
+  const { repo: entry } = await operations.register({ path: repo })
+  const first = await operations.install(entry.id)
+  // Only a record that identifies what was installed can be restored later;
+  // a legacy record without that identity never is.
+  assert.equal(typeof first.install.archiveDigest, 'string')
+  const recorded = first.install
+  await writeFile(join(repo, 'index.js'), 'export const second = true\n')
+  git(repo, 'add', 'index.js')
+  git(repo, 'commit', '-qm', 'second update')
+  return { ...fixture, id: entry.id, recorded }
+}
+
+/**
+ * Make the update's own archive save in the profile and then fail, while the
+ * archive the update replaced still installs: that is what an activation error
+ * after a package save looks like.
+ */
+function halfWriteThenFail(manager, calls, replaced) {
+  const install = manager.installBundle
+  manager.installBundle = async (spec, options) => {
+    const result = await install(spec, options)
+    if (spec === `file:${replaced}`) return result
+    calls.push({ operation: 'install-failed', spec })
+    throw new Error('the plugin manager failed after saving the new package')
+  }
+}
+
+test('a failed update restores the last verified archive', async (t) => {
+  const { operations, calls, manager, profile, store, id, recorded } = await recordedUpdate(t)
+  halfWriteThenFail(manager, calls, recorded.tarball)
+  const start = calls.length
+  await assert.rejects(operations.install(id), (error) => {
+    assert.equal(error.code, 'install-failed')
+    assert.match(error.detail, /restored/)
+    return true
+  })
+  // The half-written profile pointed at the second archive; it is back on the
+  // first one, and the restoration installed it directly rather than removing
+  // the package and starting over.
+  const saved = JSON.parse(await readFile(join(profile, 'package.json'), 'utf8'))
+  assert.equal(saved.dependencies['demo-plugin'], `file:${recorded.tarball}`)
+  assert.equal(JSON.parse(await readFile(join(profile, 'node_modules/demo-plugin/package.json'), 'utf8')).version, recorded.version)
+  assert.deepEqual(calls.slice(start).map((call) => call.operation), ['install', 'install-failed', 'install'])
+  assert.equal(calls.at(-1).spec, `file:${recorded.tarball}`)
+  // The record of the successful install is kept as it was.
+  assert.deepEqual(store.find(id).lastInstall, recorded)
+})
+
+for (const damage of ['missing', 'modified']) {
+  test(`a failed update refuses a ${damage} previous archive`, async t => {
+    const { operations, calls, manager, id, recorded, base } = await recordedUpdate(t)
+    if (damage === 'missing') {
+      assert.ok((await realpath(recorded.tarball)).startsWith(`${await realpath(base)}/archive/`))
+      await rm(recorded.tarball)
+    } else await writeFile(recorded.tarball, 'different bytes')
+    halfWriteThenFail(manager, calls, recorded.tarball)
+    const start = calls.length
+    await assert.rejects(operations.install(id), { code: 'install-failed', detail: /previous archive missing or modified/ })
+    assert.deepEqual(calls.slice(start).map(call => call.operation), ['install', 'install-failed'])
+  })
+}
+
+test('saving a build command preserves tracking and does not start installation', async t => {
+  const { operations, calls, store, id, recorded } = await recordedUpdate(t)
+  await operations.setBuildCommand(id, ' npm run build ')
+  assert.equal(store.find(id).buildCommand, 'npm run build')
+  assert.deepEqual(store.find(id).lastInstall, recorded)
+  assert.equal(calls.length, 1)
+})
+
+test('a legacy install record without an archive digest is not restored', async (t) => {
+  const { operations, calls, manager, profile, store, id, recorded, base } = await recordedUpdate(t)
+  // A record written before archives were identified has no digest to match.
+  const { archiveDigest, ...legacy } = recorded
+  await store.update(id, { lastInstall: legacy })
+  const legacyRecord = store.find(id).lastInstall
+  halfWriteThenFail(manager, calls, recorded.tarball)
+  const start = calls.length
+  await assert.rejects(operations.install(id), (error) => {
+    assert.equal(error.code, 'install-failed')
+    assert.doesNotMatch(error.detail, /restored/)
+    return true
+  })
+  assert.deepEqual(calls.slice(start).map((call) => call.operation), ['install', 'install-failed'])
+  // The half-written second archive stays: an unidentified record cannot say
+  // which archive to go back to.
+  const saved = JSON.parse(await readFile(join(profile, 'package.json'), 'utf8'))
+  assert.match(saved.dependencies['demo-plugin'], /demo-plugin-0\.0\.1.*\.tgz$/)
+  assert.notEqual(saved.dependencies['demo-plugin'], `file:${recorded.tarball}`)
+  assert.deepEqual(store.find(id).lastInstall, legacyRecord)
+})
+
+test('a failed update keeps its own error when restoring the recorded archive fails too', async (t) => {
+  const { operations, calls, manager, id, recorded } = await recordedUpdate(t)
+  halfWriteThenFail(manager, calls, recorded.tarball)
+  const install = manager.installBundle
+  manager.installBundle = async (spec, options) => {
+    if (spec === `file:${recorded.tarball}`) throw new Error('pnpm could not restore the previous archive')
+    return install(spec, options)
+  }
+  await assert.rejects(operations.install(id), (error) => {
+    assert.equal(error.code, 'install-failed')
+    assert.match(error.detail, /failed after saving/)
+    assert.match(error.detail, /pnpm could not restore the previous archive/)
+    assert.doesNotMatch(error.detail, /\brestored\b/)
+    return true
+  })
 })

@@ -417,6 +417,9 @@ async function derive(repo, settings, profile) {
   // An activation is this process's attempt to mount the installed rows; it
   // only counts while its fiber is alive, so a dead mount reads as a restart.
   const activation = activationState(profile.dir, repo.packageName)
+  const disk = installed && resolution.moduleReal
+    ? await readJson(join(resolution.moduleReal, 'package.json')) : undefined
+  const installedVersion = disk?.ok && disk.value?.name === repo.packageName ? disk.value.version : undefined
   const { switchFailures, ...publicRepo } = repo
   const base = {
     ...publicRepo,
@@ -440,7 +443,9 @@ async function derive(repo, settings, profile) {
     activation: activation === undefined
       ? undefined
       : { kind: activation.kind, reason: activation.reason, detail: activation.detail },
-    installedVersion: tracked ? repo.lastInstall.version : undefined,
+    installedVersion: developmentLink ? undefined : installedVersion,
+    archiveMismatch: Boolean(installedSpec && !developmentLink && repo.lastInstall?.tarball
+      && dependencyPath(installedSpec, profile.dir) !== resolve(repo.lastInstall.tarball)),
   }
   if (source === 'git') return deriveRemote(repo, settings, base)
   if (source === 'local-git') return deriveLocalGit(repo, settings, base)
@@ -497,9 +502,9 @@ async function deriveRemote(repo, settings, base) {
     }
   }
 
-  let packageVersion
+  let sourceManifest
   try {
-    packageVersion = (await readBundle(dir)).manifest.version
+    sourceManifest = (await readBundle(dir)).manifest
   } catch (error) {
     return {
       ...base,
@@ -522,7 +527,8 @@ async function deriveRemote(repo, settings, base) {
     ...info,
     branch,
     commit: info.remoteCommit ?? info.commit,
-    packageVersion,
+    packageVersion: sourceManifest.version,
+    buildSuggested: needsBuildHint(sourceManifest, repo, settings),
     updateAvailable,
     status: statusOf({ installed, updateAvailable, updateKnown, error: checkFailed }),
     error: checkReason,
@@ -580,6 +586,7 @@ async function deriveLocalGit(repo, settings, base) {
     branch,
     dirty,
     packageVersion: manifest.version,
+    buildSuggested: needsBuildHint(manifest, repo, settings),
     updateAvailable,
     status: statusOf({ installed, updateAvailable, updateKnown }),
     flags: repoFlags({ installed, updateAvailable }),
@@ -966,6 +973,38 @@ function trackingEntryExists(manifest, hasFile, hasDirectory) {
   return trackingEntryPaths(manifest).some((path) => hasFile(path) || hasDirectory(path))
 }
 
+function needsBuildHint(manifest, repo, settings) {
+  const scripts = manifest.scripts ?? {}
+  return Boolean(scripts.build && !scripts.prepack && !scripts.prepare
+    && !repo.buildCommand?.trim() && !settings.defaultBuildCommand?.trim())
+}
+
+// Only check declared runtime faces. A patch-only bundle needs no index.js,
+// and an icon, locale or type declaration cannot satisfy a runtime export.
+function validateRuntimeEntries(manifest, entries) {
+  const exports = manifest.exports
+  const subpaths = exports && Object.keys(exports).some(key => key.startsWith('.'))
+  const root = subpaths ? exports['.'] : exports
+  const missing = []
+  function check(target, conditions, legacy = false) {
+    if (Array.isArray(target)) target = target.find(item => item != null)
+    if (target && typeof target === 'object') {
+      const key = Object.keys(target).find(key => conditions.includes(key))
+      if (key) check(target[key], conditions)
+      return
+    }
+    const path = trackingEntryPath(target)
+    if (!path || path.includes('*')) return
+    const candidates = legacy ? [path, `${path}.js`, `${path}/index.js`] : [path]
+    if (!candidates.some(file => entries.has(`package/${file}`))) missing.push(path)
+  }
+  const host = ['node', 'import', 'default', 'node-addons', 'module-sync']
+  if (root != null) check(root, host)
+  else if (exports == null && manifest.main) check(manifest.main, host, true)
+  if (subpaths && exports['./client'] != null) check(exports['./client'], ['browser', 'import', 'default'])
+  if (missing.length) throw new OperationError('missing-runtime-entry', missing.join(', '))
+}
+
 /**
  * Whether the profile now declares the freshly packed tarball. This is the
  * package-saved fact; whether it is effective is verified separately.
@@ -1058,6 +1097,7 @@ async function packGithubCommit({ fetchGitHub, repository, sha, packageName, ver
         throw new OperationError('not-bundle', `the packed archive does not include ${patch}`)
       }
     }
+    validateRuntimeEntries(packed.manifest, listing.entries)
     const archiveEntries = [...listing.entries]
     if (!trackingEntryExists(
       packed.manifest,
@@ -2093,6 +2133,9 @@ export function createOperations(ctx, store, {
           }
         }
 
+        validateRuntimeEntries(packed.manifest, listing.entries)
+        const archiveHash = await fileDigest(packed.tarball)
+        if (!archiveHash.ok) throw new OperationError('pack-failed', archiveHash.detail)
         // A build may have taken minutes. Re-check the link before touching the profile.
         const beforeInstall = await readProfile(ctx)
         const target = await checkInstallTarget(beforeInstall)
@@ -2165,8 +2208,34 @@ export function createOperations(ctx, store, {
           const sourceRoot = sourceDir === undefined ? undefined : await realpath(sourceDir).catch(() => resolve(sourceDir))
           profile = await verifyPackagedInstall(ctx, packed, [...developmentTargets, ...(sourceRoot === undefined ? [] : [sourceRoot])])
         } catch (error) {
-          if (!switching && previousFailure === undefined) throw error
-          throw await recordFailure(error, packed.tarball)
+          if (switching || previousFailure !== undefined) throw await recordFailure(error, packed.tarball)
+          const last = repo.lastInstall
+          if (!last?.archiveDigest || !trackedInstall(repo, beforeInstall, target)
+            || resolve(last.tarball) === resolve(packed.tarball)) throw error
+          // A manager may save the new spec before rejecting activation. Never
+          // remove a package or overwrite a different concurrent installation.
+          let note
+          try {
+            const hash = await fileDigest(last.tarball)
+            if (!hash.ok || hash.digest !== last.archiveDigest) throw Error('previous archive missing or modified')
+            const current = await readProfile(ctx)
+            requireProfileLock(current)
+            const live = await profilePackage(current, repo.packageName)
+            if (current.dir !== beforeInstall.dir || live.developmentLink || !live.spec
+              || dependencyPath(live.spec, current.dir) !== resolve(packed.tarball)
+              || store.find(id)?.lastInstall?.tarball !== last.tarball) throw error
+            const prior = { tarball: last.tarball, manifest: { name: repo.packageName, version: last.version } }
+            const restored = await installPackage(manager, prior, batch)
+            await verifyPackagedInstall(ctx, prior, [])
+            note = `restored ${last.version} (${restored.application})`
+            if (restored.application === 'restart-required') {
+              await store.update(id, { lastInstall: { ...last, application: restored.application, hostRun: HOST_RUN, restartReason: restored.restartReason } })
+            }
+          } catch (failure) {
+            if (failure === error) throw error
+            note = `restore failed: ${failure.detail ?? failure.message ?? failure}`
+          }
+          throw new OperationError(error.code ?? 'install-failed', `${error.detail ?? error.message}; ${note}`)
         }
 
         // Never hot-mount over a replacement or when removal itself is pending a restart.
@@ -2181,6 +2250,7 @@ export function createOperations(ctx, store, {
           version: packed.manifest.version,
           archive: packed.archiveDir,
           tarball: packed.tarball,
+          archiveDigest: archiveHash.digest,
           application,
           restartReason: restartReason ?? result.restartReason,
           ...(prepared.commit === undefined ? {} : { commit: prepared.commit }),
@@ -2295,6 +2365,14 @@ export function createOperations(ctx, store, {
     checkInstaller,
     updateInstaller,
     register: mutation(register),
+    setBuildCommand: exclusiveMutation(async (id, command) => {
+      const repo = store.find(id)
+      if (!repo || sourceOf(repo) === 'tgz' || typeof command !== 'string' || command.includes('\0')) {
+        throw new OperationError('invalid-request', 'expected a Git source and a build command')
+      }
+      await store.update(id, { buildCommand: command.trim() })
+      return { id }
+    }),
     remove: mutation(operations.remove),
     settings: mutation(operations.settings),
     install: exclusiveMutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),

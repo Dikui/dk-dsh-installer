@@ -113,6 +113,13 @@ window.__ModuleLoader__.load({
         emptyBody: 'Enter a Git URL or local repository path, or scan installed plugins.',
         statusCurrent: 'No update found',
         statusUpdateUnknown: 'Update status unknown',
+        archiveMismatch: 'Install record mismatch',
+        mismatchHint: 'The profile points to a different archive than the last recorded install. Check the source and reinstall individually to resume tracking.',
+        buildSuggested: 'Build script detected. If needed, set a trusted command under Details (for example, npm run build).',
+        buildSaved: 'Build command saved. It will run on the next install or update.',
+        sourceVersion: 'Source version', installedVersion: 'Installed version', runtimeState: 'Runtime',
+        runtimeLive: 'Running', runtimeFailed: 'Activation failed', runtimeUnknown: 'Not verified',
+        reasonMissingRuntimeEntry: 'Missing runtime files. Check the build command and package files before retrying.',
         statusRemoteAhead: 'Remote update',
         statusNotInstalled: 'Not installed',
         statusMissing: 'Clone cache missing',
@@ -335,6 +342,13 @@ window.__ModuleLoader__.load({
         emptyBody: '输入 Git 地址或本地仓库路径，或扫描已安装插件。',
         statusCurrent: '未发现更新',
         statusUpdateUnknown: '更新状态未知',
+        archiveMismatch: '安装记录不一致',
+        mismatchHint: '当前配置指向的安装包与上次记录不同。请核对来源，单独重装后恢复更新追踪。',
+        buildSuggested: '检测到 build 脚本。如需构建，请在详情里设置可信的构建命令，例如 npm run build。',
+        buildSaved: '构建命令已保存，下次安装或更新时执行。',
+        sourceVersion: '源版本', installedVersion: '已安装版本', runtimeState: '运行状态',
+        runtimeLive: '运行中', runtimeFailed: '激活失败', runtimeUnknown: '未核实',
+        reasonMissingRuntimeEntry: '安装包缺少运行入口。请检查构建命令和打包文件列表后重试。',
         statusRemoteAhead: '远端有更新',
         statusNotInstalled: '未安装',
         statusMissing: '克隆缓存不存在',
@@ -724,6 +738,7 @@ window.__ModuleLoader__.load({
       onUninstall,
       onRemove,
       onOpenSettings,
+      onSaveBuild,
     }) {
       const source = repo.source === 'local-git' || repo.source === 'tgz' ? repo.source : 'git'
       const sourceKey = source === 'local-git' ? 'sourceLocalGit' : source === 'tgz' ? 'sourceTgz' : 'sourceGit'
@@ -733,9 +748,11 @@ window.__ModuleLoader__.load({
       const status = typeof repo.status === 'string' ? repo.status : 'not-installed'
       const meta = busy ? { tone: 'update' } : switchFailure ? STATUS_META.error : STATUS_META[status] ?? STATUS_META.error
       // The update label names the method: remote commit, local branch or archive digest.
-      const statusKey = busy ? 'working' : !switchFailure && status === 'update-available' ? AHEAD_STATUS[source] : meta.key
+      const mismatch = !switchFailure && repo.archiveMismatch === true
+      const statusKey = busy ? 'working' : mismatch && status === 'update-unknown' ? 'archiveMismatch'
+        : !switchFailure && status === 'update-available' ? AHEAD_STATUS[source] : meta.key
       const installed = repo.installed === true
-      const version = repo.packageVersion ?? repo.installedVersion
+      const version = installed ? repo.installedVersion : repo.packageVersion
       const lastInstall = switchFailure ? undefined : repo.lastInstall
       const lastCheck = repo.lastCheck
       const restartPending = !switchFailure && repo.restartPending === true
@@ -757,6 +774,12 @@ window.__ModuleLoader__.load({
         rows.push(h('dt', null, label), h('dd', null, String(value)))
       }
       push(tr('source'), tr(sourceKey))
+      push(tr('sourceVersion'), repo.packageVersion)
+      if (installed) {
+        push(tr('installedVersion'), repo.installedVersion ?? tr('runtimeUnknown'))
+        push(tr('runtimeState'), tr(activation?.kind === 'failed' ? 'runtimeFailed'
+          : restartPending ? 'lastRestart' : repo.tracked && activation?.kind === 'live' ? 'runtimeLive' : 'runtimeUnknown'))
+      }
       push(tr('updateMethod'), tr(method.hint))
       if (typeof repo.url === 'string' && repo.url.length > 0) push(tr('remote'), repo.url)
       if (typeof repo.path === 'string' && repo.path.length > 0) push(tr('path'), repo.path)
@@ -783,6 +806,8 @@ window.__ModuleLoader__.load({
       }
 
       const notes = []
+      if (mismatch) notes.push(h('div', { className: 'dki-note dki-note-warn' }, tr('mismatchHint')))
+      if (repo.buildSuggested && !repo.tracked) notes.push(h('div', { className: 'dki-note dki-muted' }, tr('buildSuggested')))
       if (developmentLink !== undefined) {
         notes.push(h('div', { key: 'development-link', className: 'dki-note dki-note-warn' },
           h('div', null, `${tr('developmentLink')}: `, h('code', null, developmentLink)),
@@ -809,7 +834,7 @@ window.__ModuleLoader__.load({
           notes.push(h('div', { className: 'dki-note dki-note-error' }, activation.detail))
         }
       }
-      if (!switchFailure && developmentLink === undefined && installed && repo.batchEligible === false && repo.packageName !== ID && canInstall) {
+      if (!mismatch && !switchFailure && developmentLink === undefined && installed && repo.batchEligible === false && repo.packageName !== ID && canInstall) {
         notes.push(h('div', { className: 'dki-note dki-muted' }, tr('batchUntracked')))
       }
       if (repo.fetchError !== undefined) {
@@ -833,6 +858,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dki-card-title' },
             h('span', { className: 'dki-package' }, repo.packageName),
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
+            installed && repo.packageVersion && repo.packageVersion !== version
+              ? h('span', { className: 'dki-version' }, `${tr('sourceVersion')} v${repo.packageVersion}`) : null,
             h('span', { className: `dki-badge dki-badge-${meta.tone}${busy ? ' dki-badge-busy' : ''}`, role: busy ? 'status' : undefined },
               busy ? h('span', { className: 'dki-spinner', 'aria-hidden': 'true' }) : null,
               tr(statusKey)),
@@ -849,6 +876,11 @@ window.__ModuleLoader__.load({
         h('details', { className: 'dki-details' },
           h('summary', null, tr('details')),
           h('dl', null, rows),
+          source !== 'tgz' ? h('form', { key: repo.buildCommand ?? '', className: 'dki-actions',
+            onSubmit: event => { event.preventDefault(); onSaveBuild(event.currentTarget.elements.buildCommand.value) },
+          }, h('label', null, tr('buildCommand'), h('input', { name: 'buildCommand', className: 'dki-input',
+            defaultValue: repo.buildCommand ?? '', placeholder: tr('buildHint'), disabled: busy || updatingAll })),
+          h('button', { type: 'submit', className: 'dki-btn', disabled: busy || updatingAll }, tr('save'))) : null,
           h('div', { className: 'dki-actions' },
             installed ? h('button', {
               type: 'button', className: 'dki-btn dki-btn-danger', disabled: busy || updatingAll, onClick: onUninstall,
@@ -923,7 +955,7 @@ window.__ModuleLoader__.load({
       const notify = useCallback((text, tone = 'success') => {
         setNotice({ text, tone })
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
-        noticeTimer.current = setTimeout(() => setNotice(null), 6000)
+        if (tone !== 'error') noticeTimer.current = setTimeout(() => setNotice(null), 6000)
       }, [])
 
       useEffect(() => () => {
@@ -1148,6 +1180,17 @@ window.__ModuleLoader__.load({
         busyIdsRef.current = next
         setBusyIds(next)
       }, [])
+
+      const saveBuild = async (repo, buildCommand) => {
+        if (updatingInstallerRef.current || updatingAllRef.current || !beginBusy(repo.id)) return
+        try {
+          await post('build-command', { id: repo.id, buildCommand })
+          await reloadAfter()
+          notify(tr('buildSaved'))
+        } catch (error) {
+          notify(error.message, 'error')
+        } finally { endBusy(repo.id) }
+      }
 
       const install = useCallback(async (repo, replaceDevelopmentLink) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
@@ -1631,6 +1674,7 @@ window.__ModuleLoader__.load({
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
                     onOpenSettings: openSettings,
+                    onSaveBuild: command => saveBuild(repo, command),
                   })))),
 
           confirm !== null

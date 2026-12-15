@@ -146,6 +146,7 @@ function normalizeInstall(value) {
     version,
     commit: text(value.commit),
     digest: text(value.digest),
+    archiveDigest: text(value.archiveDigest),
     archive: text(value.archive),
     tarball: text(value.tarball),
     application: text(value.application),

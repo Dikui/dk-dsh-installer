@@ -22,6 +22,7 @@ async function renderPanel(t, repos = [], settings = {}, suggestionOverride) {
       case 'list': return Response.json({ ok: true, repos, settings })
       case 'scan': return Response.json({ ok: true, suggestions })
       case 'install':
+      case 'build-command':
       case 'update-all':
       case 'register': {
         const { promise, resolve } = Promise.withResolvers()
@@ -115,6 +116,24 @@ test('local cards state the selected branch and that worktree changes are ignore
   assert.ok(details.includes('main'), details)
   assert.ok(details.includes(commit), details)
   assert.match(details, /Update method.*Builds the selected local branch/)
+})
+
+test('a mismatched archive distinguishes installed and source versions and offers a per-source build setting', async t => {
+  const { view, requests } = await renderPanel(t, [{
+    id: 'local', packageName: 'demo', source: 'local-git', installed: true, status: 'update-unknown',
+    installedVersion: '2.0.3', packageVersion: '2.0.4', archiveMismatch: true, buildSuggested: true,
+  }])
+  const card = view.root.findByType('article')
+  assert.match(visibleText(card), /v2\.0\.3 Source version v2\.0\.4 Install record mismatch/)
+  assert.match(visibleText(card), /Build script detected/)
+  assert.match(card.findByType('details').children.map(visibleText).join(' '), /Runtime Not verified/)
+  await act(async () => card.findByType('form').props.onSubmit({ preventDefault() {}, currentTarget: {
+    elements: { buildCommand: { value: 'npm run build' } },
+  } }))
+  assert.equal(requests[0].route, 'build-command')
+  assert.equal(requests[0].id, 'local')
+  assert.equal(requests[0].buildCommand, 'npm run build')
+  await act(async () => requests[0].respond({ ok: true }))
 })
 
 test('repository details stay available without crowding the update action', async (t) => {

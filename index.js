@@ -40,6 +40,7 @@ export function apply(ctx) {
       buildCommand: body.buildCommand,
     }),
     remove: (operations, body) => operations.remove(body.id),
+    'build-command': (operations, body) => operations.setBuildCommand(body.id, body.buildCommand),
     check: (operations) => operations.checkAll(),
     'check-installer': (operations) => operations.checkInstaller(),
     'update-all': (operations) => operations.updateAll(),
