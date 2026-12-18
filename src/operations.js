@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
 import { access, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, isAbsolute, join, normalize, resolve, sep } from 'node:path'
@@ -22,6 +23,7 @@ import {
   fetchBranch,
   fileDigest,
   git,
+  githubOptions,
   packRepo,
   readJson,
   readTarballManifest,
@@ -133,6 +135,24 @@ export class OperationError extends Error {
     this.code = code
     this.detail = detail
   }
+}
+
+function networkSettings(input) {
+  const settings = normalizeSettings(input)
+  if ((input.githubIp !== undefined && typeof input.githubIp !== 'string')
+    || (settings.githubIp && (!isIP(settings.githubIp) || settings.githubIp.includes('%')))) {
+    throw new OperationError('invalid-settings', 'githubIp must be an IPv4 or IPv6 address')
+  }
+  if (settings.gitCaFile && !isAbsolute(expandHome(settings.gitCaFile))) {
+    throw new OperationError('invalid-settings', 'gitCaFile must be an absolute path to a PEM bundle')
+  }
+  if (settings.httpsProxy) {
+    if (!URL.canParse(settings.httpsProxy)) throw new OperationError('invalid-settings', 'httpsProxy must be a valid URL')
+    if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(new URL(settings.httpsProxy).protocol)) {
+      throw new OperationError('invalid-settings', 'httpsProxy must use http, https, socks4 or socks5')
+    }
+  }
+  return settings
 }
 
 /**
@@ -1692,7 +1712,7 @@ export function createOperations(ctx, store, {
         throw new OperationError(existing.reason, existing.detail)
       }
 
-      const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings)
+      const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, urlValue)
       if (!fetched.ok) throw commandFailure(fetched, fetched.timedOut ? 'timeout' : 'fetch-failed')
       const moved = await checkoutRemote(dir, branch, settings.gitTimeoutMs, settings)
       if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
@@ -1839,6 +1859,7 @@ export function createOperations(ctx, store, {
               current.branch ?? 'main',
               settings.gitTimeoutMs * 3,
               settings,
+              current.url,
             )
             fetched[index] = result.ok ? { ok: true } : { ok: false, error: result.stderr || result.message || 'fetch-failed' }
           } catch (error) {
@@ -1891,11 +1912,38 @@ export function createOperations(ctx, store, {
       return { removed: id }
     },
 
+    async testConnection(input) {
+      const settings = networkSettings(input)
+      const url = `https://github.com/${INSTALLER_REPOSITORY}.git`
+      const timeout = Math.min(store.settings().gitTimeoutMs, 60000)
+      const cwd = await mkdtemp(join(tmpdir(), 'dki-connect-'))
+      try {
+        const probe = async (stage, args) => {
+          const result = await git([...githubOptions(url, settings), '-c', 'credential.helper=',
+            '-c', 'http.https://github.com/.sslVerify=true', ...args], {
+            cwd, timeout, transport: settings, env: { GIT_SSL_NO_VERIFY: undefined, GIT_ALLOW_PROTOCOL: 'https' },
+          })
+          if (!result.ok) {
+            const code = result.timedOut ? 'timeout' : isCertificateFailure(result.stderr) ? CERTIFICATE_REASON : 'operation-error'
+            throw new OperationError(code, `github.com: ${stage} failed`)
+          }
+          return result.stdout.trim()
+        }
+        const head = (await probe('ls-remote', ['ls-remote', '--exit-code', url, 'HEAD'])).split(/\s/)[0]
+        if (!isFullCommit(head)) throw new OperationError('operation-error', 'Invalid GitHub HEAD')
+        await probe('clone', ['clone', '--quiet', '--depth=1', '--no-checkout', url, 'probe'])
+        await probe('fetch', ['-C', 'probe', 'fetch', '--quiet', '--depth=1', 'origin', 'HEAD'])
+        return { head }
+      } finally {
+        await rm(cwd, { recursive: true, force: true })
+      }
+    },
+
     async settings(input) {
       if (input === null || typeof input !== 'object' || Array.isArray(input)) {
         throw new OperationError('invalid-settings', 'settings must be an object')
       }
-      const normalized = normalizeSettings(input)
+      const normalized = networkSettings(input)
       for (const key of ['archiveRoot', 'checkoutRoot']) {
         if (typeof input[key] !== 'string' || input[key].trim().length === 0) {
           throw new OperationError('invalid-settings', `${key} is required`)
@@ -1921,20 +1969,6 @@ export function createOperations(ctx, store, {
           || input.autoCheckMinutes < 0
           || input.autoCheckMinutes > 1440)) {
         throw new OperationError('invalid-settings', 'autoCheckMinutes must be an integer between 0 and 1440')
-      }
-      if (normalized.gitCaFile.length > 0 && !isAbsolute(expandHome(normalized.gitCaFile))) {
-        throw new OperationError('invalid-settings', 'gitCaFile must be an absolute path to a PEM bundle')
-      }
-      if (normalized.httpsProxy.length > 0) {
-        let proxy
-        try {
-          proxy = new URL(normalized.httpsProxy)
-        } catch {
-          throw new OperationError('invalid-settings', 'httpsProxy must be a valid URL')
-        }
-        if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(proxy.protocol)) {
-          throw new OperationError('invalid-settings', 'httpsProxy must use http, https, socks4 or socks5')
-        }
       }
       if (input.skipTlsVerify !== undefined && typeof input.skipTlsVerify !== 'boolean') {
         throw new OperationError('invalid-settings', 'skipTlsVerify must be a boolean')
@@ -2024,7 +2058,7 @@ export function createOperations(ctx, store, {
             throw new OperationError('clone-mismatch', `the clone tracks ${info.remote || 'no remote'}, expected ${repo.url}`)
           }
 
-          const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings)
+          const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, repo.url)
           if (!fetched.ok) {
             const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
             const error = (fetched.stderr || fetched.message || code).slice(-6000)
@@ -2375,6 +2409,7 @@ export function createOperations(ctx, store, {
     }),
     remove: mutation(operations.remove),
     settings: mutation(operations.settings),
+    testConnection: mutation(operations.testConnection),
     install: exclusiveMutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
     uninstall: exclusiveMutation(operations.uninstall),
     trackingRegister: mutation((input) => trackingRegister(input)),

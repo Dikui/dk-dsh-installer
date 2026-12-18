@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
 import { execFile } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { access, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
@@ -298,16 +299,27 @@ export async function fileDigest(path) {
   }
 }
 
+// Only network operations receive these command-scoped options. Reset Git's
+// multi-valued resolve list for this host before overriding old clone pins.
+export function githubOptions(url, transport) {
+  if (!/^https:\/\/github\.com(?::443)?\//i.test(url)) return []
+  const ip = transport?.githubIp
+  if (!isIP(ip)) return []
+  const key = 'http.https://github.com/.curloptResolve'
+  return ['-c', `${key}=`, '-c', `${key}=github.com:443:${isIP(ip) === 6 ? `[${ip}]` : ip}`]
+}
+
 /**
  * Update `origin/<branch>` from the remote without touching the worktree.
  * @param {string} repoPath - Clone directory.
  * @param {string} branch - Remote branch.
  * @param {number} timeout - Git timeout.
  * @param {Record<string, any>} [transport] - Child-only transport settings.
+ * @param {string} [url] - Registered remote URL for host matching.
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
-export async function fetchBranch(repoPath, branch, timeout, transport) {
-  return git(['fetch', '--quiet', '--prune', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
+export async function fetchBranch(repoPath, branch, timeout, transport, url) {
+  return git([...githubOptions(url, transport), 'fetch', '--quiet', '--prune', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
     cwd: repoPath,
     timeout,
     transport,
@@ -366,7 +378,7 @@ export function sameRemote(left, right) {
  * @returns {Promise<ReturnType<typeof run>>} Result.
  */
 export async function cloneRepo(url, destination, timeout, transport) {
-  return git(['clone', '--quiet', url, destination], { timeout, transport })
+  return git([...githubOptions(url, transport), 'clone', '--quiet', url, destination], { timeout, transport })
 }
 
 /**

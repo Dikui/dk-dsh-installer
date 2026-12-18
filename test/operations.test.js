@@ -790,11 +790,13 @@ test('settings reject unsafe CA, proxy, skip-verification and installer sources'
   const saved = await operations.settings({
     ...valid,
     gitCaFile: '/tmp/network-ca.pem',
+    githubIp: ' 192.0.2.4 ',
     httpsProxy: 'socks5://127.0.0.1:1080',
     skipTlsVerify: false,
     installerTarball: 'https://example.com/dk-dsh-installer-1.0.0.tgz',
   })
   assert.equal(saved.settings.gitCaFile, '/tmp/network-ca.pem')
+  assert.equal(saved.settings.githubIp, '192.0.2.4')
   assert.equal(saved.settings.httpsProxy, 'socks5://127.0.0.1:1080')
   assert.equal(saved.settings.skipTlsVerify, false)
   assert.equal(saved.settings.installerTarball, 'https://example.com/dk-dsh-installer-1.0.0.tgz')
@@ -806,6 +808,10 @@ test('settings reject unsafe CA, proxy, skip-verification and installer sources'
   await reject({ gitCaFile: 'relative/network-ca.pem' }, /gitCaFile must be an absolute path/)
   await reject({ httpsProxy: 'ftp://127.0.0.1:21' }, /http, https, socks4 or socks5/)
   await reject({ httpsProxy: 'not a url' }, /httpsProxy must be a valid URL/)
+  await reject({ githubIp: '192.0.2.1:443' }, /githubIp/)
+  await reject({ githubIp: 123 }, /githubIp/)
+  await assert.rejects(operations.testConnection({ githubIp: 'host.example' }), { code: 'invalid-settings' })
+  assert.equal((await operations.settings({ ...valid, githubIp: '' })).settings.githubIp, '')
   await reject({ skipTlsVerify: 'yes' }, /skipTlsVerify must be a boolean/)
   await reject({ installerTarball: 'https://example.com/dk-dsh-installer.zip' }, /must point to a \.tgz/)
   await reject({ installerTarball: 'relative/dk-dsh-installer.tgz' }, /http\(s\) URL or an absolute \.tgz path/)

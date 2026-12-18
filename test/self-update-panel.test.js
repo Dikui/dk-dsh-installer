@@ -65,6 +65,22 @@ function text(node) {
   return node.children.map(text).filter(Boolean).join(' ')
 }
 
+test('connection test uses unsaved network fields without changing saved settings', async (t) => {
+  const { view, button, requests } = await renderPanel(t, { settings: { skipTlsVerify: true } })
+  await act(async () => button('Settings').props.onClick())
+  const input = view.root.findByProps({ placeholder: '140.82.112.4' })
+  await act(async () => input.props.onChange({ target: { value: '192.0.2.5' } }))
+  await act(async () => button('Test connection').props.onClick())
+  assert.equal(requests[0].route, 'test-connection')
+  assert.deepEqual(requests[0].body, { githubIp: '192.0.2.5' })
+  assert.equal(button('Save').props.disabled, true)
+  await act(async () => requests[0].respond({ ok: true, head: commit }))
+  assert.match(text(view.root), /shallow clone and fetch passed/)
+  await act(async () => button('Save').props.onClick())
+  assert.equal(requests[1].body.settings.githubIp, '192.0.2.5')
+  await act(async () => requests[1].respond({ ok: true }))
+})
+
 test('opening and refreshing the repository list skips upstream tracking', async (t) => {
   const { view, button, routes } = await renderPanel(t, {
     repos: [{ id: 'demo', packageName: 'dk-dsh-demo', source: 'tgz', path: '/archives/demo.tgz', installed: true }],

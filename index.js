@@ -49,6 +49,9 @@ export function apply(ctx) {
     uninstall: (operations, body) => operations.uninstall(body.id),
     scan: (operations) => operations.scan(),
     settings: (operations, body) => operations.settings(body.settings ?? body),
+    'test-connection': (operations, body) => operations.testConnection({
+      githubIp: body.githubIp, gitCaFile: body.gitCaFile, httpsProxy: body.httpsProxy,
+    }),
     'tracking/list': (operations) => operations.trackingList(),
     'tracking/register': (operations, body) => operations.trackingRegister({
       packageName: body.packageName,

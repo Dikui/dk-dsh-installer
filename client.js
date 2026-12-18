@@ -89,6 +89,11 @@ window.__ModuleLoader__.load({
         gitCaFileHint: 'A PEM bundle passed only to the git/npm commands this installer starts. The system trust store and global git config are not changed.',
         httpsProxy: 'HTTPS proxy (optional)',
         httpsProxyHint: 'Applied only to the git/npm commands this installer starts.',
+        githubIp: 'Custom GitHub IP (optional)',
+        githubIpHint: 'Only for Git HTTPS on github.com:443. Leave blank to keep existing Git settings. A proxy may resolve the host instead.',
+        testConnection: 'Test connection',
+        testingConnection: 'Testing…',
+        connectionPassed: 'Installer repository: TLS, HEAD, shallow clone and fetch passed.',
         skipTlsVerify: 'Skip TLS verification for installer commands',
         skipTlsVerifyHint: 'Off by default. Only the git/npm processes started by this installer accept any certificate; nothing else on the machine changes.',
         skipTlsVerifyWarning: 'TLS verification is off for this installer. Its git/npm traffic can be intercepted. Turn this off when the network is trusted again.',
@@ -318,6 +323,11 @@ window.__ModuleLoader__.load({
         gitCaFileHint: 'PEM 证书包，只传给安装器自己启动的 git/npm 子进程；不修改系统信任库或全局 git 配置。',
         httpsProxy: 'HTTPS 代理（可选）',
         httpsProxyHint: '只作用于安装器自己启动的 git/npm 子进程。',
+        githubIp: 'GitHub 自定义 IP（可选）',
+        githubIpHint: '仅限 Git 通过 HTTPS 访问 github.com:443。留空沿用已有 Git 配置。使用代理时可能由代理解析域名。',
+        testConnection: '测试连接',
+        testingConnection: '测试中…',
+        connectionPassed: '安装器仓库的 TLS 校验、HEAD 读取、浅克隆和拉取均已通过。',
         skipTlsVerify: '跳过安装器命令的 TLS 校验',
         skipTlsVerifyHint: '默认关闭。开启后仅安装器启动的 git/npm 进程接受任意证书，不影响本机其他程序。',
         skipTlsVerifyWarning: 'TLS 校验已关闭：安装器启动的 git/npm 流量可被中间人截获或篡改。网络恢复可信后请关闭。',
@@ -928,6 +938,7 @@ window.__ModuleLoader__.load({
       const [formOpen, setFormOpen] = useState(false)
       const [settingsOpen, setSettingsOpen] = useState(false)
       const [settingsDraft, setSettingsDraft] = useState(null)
+      const [testingConnection, setTestingConnection] = useState(false)
       const [scanRootsText, setScanRootsText] = useState('')
       const [urlValue, setUrlValue] = useState('')
       const [branchValue, setBranchValue] = useState('main')
@@ -1134,6 +1145,21 @@ window.__ModuleLoader__.load({
           setScanning(false)
         }
       }, [notify, post])
+
+      async function testConnection() {
+        if (!settingsDraft || testingConnection) return
+        setTestingConnection(true)
+        setNotice(null)
+        try {
+          const { githubIp, gitCaFile, httpsProxy } = settingsDraft
+          const { head } = await post('test-connection', { githubIp, gitCaFile, httpsProxy })
+          notify(`${tr('connectionPassed')} ${head.slice(0, 8)}`)
+        } catch (error) {
+          notify(error.message, 'error')
+        } finally {
+          setTestingConnection(false)
+        }
+      }
 
       const saveSettings = useCallback(async () => {
         if (updatingInstallerRef.current || updatingAllRef.current || settingsDraft === null) return
@@ -1529,6 +1555,12 @@ window.__ModuleLoader__.load({
                     placeholder: 'http://127.0.0.1:7890',
                     onChange: (event) => setSettingsDraft((current) => ({ ...current, httpsProxy: event.target.value })),
                   })),
+                h(Field, { label: tr('githubIp'), hint: tr('githubIpHint'), wide: true },
+                  h('input', {
+                    className: 'dki-input', placeholder: '140.82.112.4',
+                    value: settingsDraft?.githubIp ?? '',
+                    onChange: (event) => setSettingsDraft((current) => ({ ...current, githubIp: event.target.value })),
+                  })),
                 h(Field, { label: tr('installerTarball'), hint: tr('installerTarballHint'), wide: true },
                   h('input', {
                     className: 'dki-input',
@@ -1551,8 +1583,13 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dki-form-actions' },
                 h('button', {
                   type: 'button',
-                  className: 'dki-btn dki-btn-primary',
-                  disabled: savingSettings || mutationsBlocked,
+                  className: 'dki-btn',
+                  disabled: savingSettings || testingConnection || mutationsBlocked,
+                  onClick: () => { void testConnection() },
+                }, testingConnection ? tr('testingConnection') : tr('testConnection')),
+                h('button', {
+                  type: 'button', className: 'dki-btn dki-btn-primary',
+                  disabled: savingSettings || testingConnection || mutationsBlocked,
                   onClick: () => { void saveSettings() },
                 }, savingSettings ? tr('saving') : tr('save'))))
             : null,
