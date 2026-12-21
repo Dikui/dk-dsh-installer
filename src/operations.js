@@ -137,11 +137,14 @@ export class OperationError extends Error {
   }
 }
 
-function remoteApi(url, settings) {
-  if (!['api', 'auto'].includes(settings.githubMode)) return undefined
+function githubRemote(url) {
   const normalized = scanRegistrationUrl(url)?.replace(/^https:\/\/github\.com:443\//i, 'https://github.com/')
   if (!/^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/?#]+\/?$/i.test(normalized)) return undefined
   return githubRepository(normalized)
+}
+
+function remoteApi(url, settings) {
+  return ['api', 'auto'].includes(settings.githubMode) ? githubRemote(url) : undefined
 }
 
 function needsGit(repo, settings) {
@@ -190,7 +193,9 @@ function networkSettings(input) {
  * @returns {OperationError} Failure.
  */
 function commandFailure(result, fallback) {
-  const detail = String(result?.stderr || result?.message || fallback).slice(-6000)
+  const stderr = result?.stderr?.trim()
+  const detail = (result?.timedOut ? `Git timed out${stderr ? `: ${stderr}` : ''}`
+    : stderr || result?.reason || `Git ${fallback} (${result?.code ?? 'no exit status'}; no diagnostic output)`).slice(-6000)
   return new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : fallback, detail)
 }
 
@@ -525,14 +530,17 @@ async function deriveRemote(repo, settings, base) {
   }
 
   const branch = repo.branch ?? 'main'
-  if (remoteApi(repo.url, settings) && (settings.githubMode === 'api' || repo.lastCheck?.apiCommit)) {
-    const commit = repo.lastCheck?.apiCommit
+  const github = githubRemote(repo.url)
+  if (github && (settings.githubMode === 'api' || repo.lastCheck?.gitCommit || repo.lastCheck?.withoutClone
+      || (settings.githubMode === 'auto' && repo.lastCheck?.error)
+      || (settings.githubMode === 'auto' && repo.lastCheck?.apiCommit))) {
+    const commit = settings.githubMode === 'api' ? repo.lastCheck?.apiCommit : repo.lastCheck?.gitCommit ?? repo.lastCheck?.apiCommit
     const error = repo.lastCheck?.error !== undefined
     const updateKnown = !error && tracked && !!commit
     const updateAvailable = updateKnown && repo.lastInstall.commit !== commit
     return { ...base, branch, commit, remoteCommit: commit, updateAvailable,
       status: statusOf({ installed, updateAvailable, updateKnown, error }),
-      errorDetail: repo.lastCheck?.error, flags: repoFlags({ installed, updateAvailable, error }) }
+      error: repo.lastCheck?.errorReason, errorDetail: repo.lastCheck?.error, flags: repoFlags({ installed, updateAvailable, error }) }
   }
   const info = await checkoutInfo(dir, settings.gitTimeoutMs, branch, settings)
   if (!info.ok) {
@@ -1090,10 +1098,11 @@ async function savedTrackingPackage(profile, packageName, tarball) {
  *   version: string,
  *   settings: any,
  *   blobDir: string,
+ *   remoteBranch?: boolean,
  * }} options - Commit and packaging options.
  * @returns {Promise<Record<string, any>>} Successful npm pack result.
  */
-async function packGithubCommit({ fetchGitHub, repository, sha, packageName, version, settings, blobDir }) {
+async function packGithubCommit({ fetchGitHub, repository, sha, packageName, version, settings, blobDir, remoteBranch = false }) {
   const timeoutMs = Math.max(15000, settings.gitTimeoutMs * 3)
   let temporary
   try {
@@ -1101,7 +1110,7 @@ async function packGithubCommit({ fetchGitHub, repository, sha, packageName, ver
     if (!entries.some((entry) => entry.path === 'package.json')) {
       throw new TrackingError('tracking-manifest-mismatch', 'the commit has no root package.json')
     }
-    await downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs)
+    await downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs, { retryNetwork: remoteBranch })
     temporary = await mkdtemp(join(tmpdir(), 'dki-github-'))
     await materializeTrackingTree(entries, blobDir, temporary)
     const manifestResult = await readJson(join(temporary, 'package.json'))
@@ -1121,6 +1130,7 @@ async function packGithubCommit({ fetchGitHub, repository, sha, packageName, ver
       if (!treePaths.has(patch)) throw new TrackingError('tracking-bundle-invalid', `the commit does not include ${patch}`)
     }
     if (!trackingEntryExists(manifest, (path) => treePaths.has(path), (path) => entries.some((entry) => entry.path.startsWith(`${path}/`)))) {
+      if (remoteBranch && manifest.scripts?.build) throw new OperationError('api-build-required', 'The snapshot lacks a declared entry. Use Git with a build command or a prebuilt tarball.')
       throw new TrackingError('tracking-entry-missing', 'the commit does not include a declared package entry')
     }
 
@@ -1880,9 +1890,8 @@ export function createOperations(ctx, store, {
       return trackingInstall(packageName, sha)
     },
 
-    async checkAll() {
+    async checkAll(entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)) {
       const settings = store.settings()
-      const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
       if (entries.some(entry => needsGit(entry, settings))) await requireGit(settings.gitTimeoutMs, settings)
       // Only remote entries fetch. Entries that share a clone directory must not
       // fetch into it at the same time, so group by directory and keep each
@@ -1904,7 +1913,20 @@ export function createOperations(ctx, store, {
               continue
             }
             fetched[index] = await withRemote(current.url, settings, async () => {
-              const result = await fetchBranch(cachePath(current.url, settings.checkoutRoot), current.branch ?? 'main',
+              const dir = cachePath(current.url, settings.checkoutRoot)
+              // API registrations have no checkout. Query the ref without
+              // creating a worktree; installation will clone when needed.
+              const fromSnapshot = current.lastCheck?.apiCommit || current.lastCheck?.withoutClone || current.lastCheck?.gitCommit
+              if (fromSnapshot && githubRemote(current.url) && await stat(dir).then(() => false, e => e.code === 'ENOENT')) {
+                const ref = `refs/heads/${current.branch ?? 'main'}`
+                const tip = await git([...githubOptions(current.url, settings), 'ls-remote', '--exit-code', '--', current.url, ref],
+                  { timeout: settings.gitTimeoutMs * 3, transport: settings })
+                if (!tip.ok) throw commandFailure(tip, tip.timedOut ? 'timeout' : 'fetch-failed')
+                const [gitCommit, name] = tip.stdout.trim().split(/\s+/)
+                if (!isFullCommit(gitCommit) || name !== ref) throw new OperationError('branch-missing', ref)
+                return { ok: true, gitCommit }
+              }
+              const result = await fetchBranch(dir, current.branch ?? 'main',
                 settings.gitTimeoutMs * 3, settings, current.url)
               if (!result.ok) throw commandFailure(result, result.timedOut ? 'timeout' : 'fetch-failed')
               return { ok: true }
@@ -1924,6 +1946,9 @@ export function createOperations(ctx, store, {
         const lastCheck = {
           at: new Date().toISOString(),
           ...(fetchedResult?.apiCommit ? { apiCommit: fetchedResult.apiCommit } : {}),
+          ...(fetchedResult?.gitCommit ? { gitCommit: fetchedResult.gitCommit } : {}),
+          ...(fetchError && source === 'git' && (current.lastCheck?.apiCommit || current.lastCheck?.gitCommit
+            || current.lastCheck?.withoutClone || remoteApi(current.url, settings)) ? { withoutClone: true } : {}),
           ...(fetchError === undefined ? {} : {
             error: fetchError,
             ...(isCertificateFailure(fetchError) ? { errorReason: CERTIFICATE_REASON } : {}),
@@ -2049,7 +2074,16 @@ export function createOperations(ctx, store, {
           }
         }
       }
+      const previousMode = store.settings().githubMode
       const saved = await store.setSettings(normalized)
+      // A list reload alone would continue showing the previous Git failure.
+      // Only retry affected branches, never install or check unrelated sources.
+      if (saved.githubMode !== previousMode) {
+        const affected = store.repos().filter(repo => repo.packageName !== INSTALLER_PACKAGE
+          && sourceOf(repo) === 'git' && (repo.lastCheck?.error || repo.lastCheck?.apiCommit || saved.githubMode === 'api')
+          && githubRemote(repo.url))
+        if (affected.length) await operations.checkAll(affected)
+      }
       return { settings: saved }
     },
 
@@ -2116,9 +2150,11 @@ export function createOperations(ctx, store, {
             const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, repo.url)
             if (!fetched.ok) {
               const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
-              const error = (fetched.stderr || fetched.message || code).slice(-6000)
-              await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
-              throw commandFailure(fetched, code)
+              const failure = commandFailure(fetched, code)
+              if (settings.githubMode !== 'auto' || !remoteApi(repo.url, settings)) {
+                await store.update(id, { lastCheck: { at: new Date().toISOString(), error: failure.detail } })
+              }
+              throw failure
             }
             const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
               cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
@@ -2149,7 +2185,10 @@ export function createOperations(ctx, store, {
             }
             const manifest = await readTrackingManifest(fetchGitHub, repository, commit, timeout)
             if (manifest?.name !== repo.packageName || !manifest.version) throw new OperationError('manifest-mismatch')
-            const packed = await packGithubCommit({ fetchGitHub, repository, sha: commit, packageName: repo.packageName,
+            if (repo.buildCommand?.trim() || settings.defaultBuildCommand?.trim() || manifest.scripts?.prepare || manifest.scripts?.prepack) {
+              throw new OperationError('api-build-required', 'GitHub API snapshots cannot run configured build, prepare or prepack commands. Use Git or a prebuilt tarball.')
+            }
+            const packed = await packGithubCommit({ fetchGitHub, repository, sha: commit, packageName: repo.packageName, remoteBranch: true,
               version: manifest.version, settings, blobDir: githubCacheRoot(store) })
             return { packed, commit, apiCommit: commit }
           })
@@ -2477,7 +2516,7 @@ export function createOperations(ctx, store, {
       return { id }
     }),
     remove: mutation(operations.remove),
-    settings: mutation(operations.settings),
+    settings: exclusiveMutation(operations.settings),
     testConnection: mutation(operations.testConnection),
     install: exclusiveMutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
     uninstall: exclusiveMutation(operations.uninstall),

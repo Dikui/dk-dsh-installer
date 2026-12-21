@@ -311,12 +311,14 @@ async function cachedBlob(path, entry) {
  * @param {Array<{ path: string, sha: string, size?: number }>} entries - Tree entries.
  * @param {string} blobDir - Cache directory.
  * @param {number} timeoutMs - Per-request timeout.
+ * @param {{ retryNetwork?: boolean }} [options] - Remote branch snapshots only.
  * @returns {Promise<void>} Resolves when every blob is verified and stored.
  */
-export async function downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs) {
+export async function downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs, { retryNetwork = false } = {}) {
   await mkdir(blobDir, { recursive: true, mode: 0o700 })
   let next = 0
   let firstError
+  const pending = []
   let stopped = false
   const worker = async () => {
     while (!stopped && next < entries.length) {
@@ -325,7 +327,10 @@ export async function downloadTrackingBlobs(fetchGitHub, repository, entries, bl
       const path = blobPath(blobDir, entry.sha)
       try {
         if (await cachedBlob(path, entry) !== undefined) continue
-        const value = await requestJson(fetchGitHub, apiUrl(repository, `git/blobs/${entry.sha}`), { timeoutMs })
+        const url = apiUrl(repository, `git/blobs/${entry.sha}`)
+        // Large base64 responses can time out while reading the body. Retry
+        // only this immutable blob, never a rate limit or invalid response.
+        const value = await requestJson(fetchGitHub, url, { timeoutMs })
         if (value === null || typeof value !== 'object' || typeof value.content !== 'string') {
           throw new TrackingError('tracking-invalid-response', `${entry.path}: GitHub did not return a blob`)
         }
@@ -342,6 +347,10 @@ export async function downloadTrackingBlobs(fetchGitHub, repository, entries, bl
         await writeFile(temporary, buffer, { mode: 0o600 })
         await rename(temporary, path)
       } catch (error) {
+        if (retryNetwork && pending.length < BLOB_CONCURRENCY && ['tracking-network', 'tracking-timeout'].includes(error.code)) {
+          pending.push(entry)
+          continue
+        }
         firstError ??= error
         // An exhausted quota would fail every remaining request; stop asking.
         if (error?.code === 'rate-limited') stopped = true
@@ -350,6 +359,10 @@ export async function downloadTrackingBlobs(fetchGitHub, repository, entries, bl
   }
   await Promise.all(Array.from({ length: Math.min(BLOB_CONCURRENCY, entries.length) }, worker))
   if (firstError !== undefined) throw firstError
+  // Do not compete with the other workers for bandwidth on the retry.
+  for (const entry of pending) {
+    await downloadTrackingBlobs(fetchGitHub, repository, [entry], blobDir, timeoutMs * 5)
+  }
 }
 
 /**

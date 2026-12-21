@@ -131,6 +131,8 @@ function normalizeCheck(value) {
   if (at === undefined || Number.isNaN(Date.parse(at))) return undefined
   const result = { at }
   if (typeof value.apiCommit === 'string' && /^[a-f0-9]{40}$/i.test(value.apiCommit)) result.apiCommit = value.apiCommit
+  if (typeof value.gitCommit === 'string' && /^[a-f0-9]{40}$/i.test(value.gitCommit)) result.gitCommit = value.gitCommit
+  if (value.withoutClone === true) result.withoutClone = true
   const error = text(value.error)
   if (error !== undefined) result.error = error
   const errorReason = text(value.errorReason)
