@@ -1042,7 +1042,7 @@ window.__ModuleLoader__.load({
         return reasonLabel(reason, tr) ?? tr('reasonUnknown')
       }, [tr])
 
-      const runCheck = useCallback(async (scope) => {
+      const runCheck = useCallback(async (scope, recheckIds) => {
         if (checkingRef.current) return
         const checkRepos = (scope === 'repos' || scope === 'both' || scope === 'automatic') && hasRegisteredRepos
         const checkSelf = scope === 'installer' || scope === 'both' || scope === 'automatic'
@@ -1053,8 +1053,11 @@ window.__ModuleLoader__.load({
         setCheckingInstaller(checkSelf)
         try {
           await Promise.all([
-            checkRepos ? post('check').then((result) => {
-              setData((current) => (current === null ? current : { ...current, repos: result.repos ?? current.repos }))
+            checkRepos ? post('check', recheckIds ? { recheckIds } : undefined).then((result) => {
+              const changes = new Map((result.repos ?? []).map(repo => [repo.id, repo]))
+              setData(current => current === null ? current : { ...current, repos: recheckIds
+                ? current.repos.map(repo => changes.get(repo.id) ?? repo) : result.repos ?? current.repos })
+              notify(tr('toastChecked'), 'info')
             }).catch((error) => notify(error instanceof Error ? error.message : String(error), 'error')) : null,
             checkSelf ? post('check-installer').then((result) => {
               setData((current) => (current === null ? current : { ...current, installer: result.installer }))
@@ -1069,7 +1072,6 @@ window.__ModuleLoader__.load({
               },
             }))) : null,
           ])
-          if (checkRepos) notify(tr('toastChecked'), 'info')
           lastAutoCheckAt.current = Date.now()
         } finally {
           checkingRef.current = false
@@ -1182,7 +1184,7 @@ window.__ModuleLoader__.load({
         setSavingSettings(true)
         setNotice(null)
         try {
-          await post('settings', {
+          const saved = await post('settings', {
             settings: {
               ...settingsDraft,
               scanRoots: scanRootsText.split('\n').map((line) => line.trim()).filter(Boolean),
@@ -1195,14 +1197,22 @@ window.__ModuleLoader__.load({
               installerTarball: typeof settingsDraft.installerTarball === 'string' ? settingsDraft.installerTarball.trim() : '',
             },
           })
-          await reloadAfter()
+          if (saved.settings) {
+            setData(current => current && { ...current, settings: saved.settings })
+            setSettingsDraft(saved.settings)
+            setScanRootsText((saved.settings.scanRoots ?? []).join('\n'))
+          } else {
+            // Older hosts may acknowledge the write without returning settings.
+            void reloadAfter().catch(error => notify(error.message, 'error'))
+          }
           notify(tr('toastSettingsSaved'))
+          if (saved.recheckIds?.length) void runCheck('repos', saved.recheckIds)
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error), 'error')
         } finally {
           setSavingSettings(false)
         }
-      }, [notify, post, reloadAfter, scanRootsText, settingsDraft, tr])
+      }, [notify, post, reloadAfter, runCheck, scanRootsText, settingsDraft, tr])
 
       // Several cards may queue at once; a Set keeps every card's state and the
       // global busy gate accurate while the server serializes the actual work.
@@ -1615,9 +1625,10 @@ window.__ModuleLoader__.load({
                 }, testingConnection ? tr('testingConnection') : tr('testConnection')),
                 h('button', {
                   type: 'button', className: 'dki-btn dki-btn-primary',
-                  disabled: savingSettings || testingConnection || mutationsBlocked,
+                  disabled: savingSettings || testingConnection || mutationsBlocked || checking || checkingInstaller,
                   onClick: () => { void saveSettings() },
-                }, savingSettings ? tr('saving') : tr('save'))))
+                }, savingSettings ? tr('saving') : tr('save')),
+                checking ? h('span', { role: 'status' }, tr('checking')) : null))
             : null,
 
           formOpen

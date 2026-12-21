@@ -11,7 +11,7 @@ test.beforeEach(t => {
   t.after(() => { process.env = env })
 })
 
-test('switching to API rechecks failed GitHub branches before the list reloads', async t => {
+test('saving returns failed branch IDs without waiting for GitHub; a separate check refreshes them', async t => {
   const fixture = await trackingFixture(t)
   const { store } = fixture
   const server = githubServer({ commit: trackingCommit({ version: '0.0.2' }) })
@@ -19,7 +19,11 @@ test('switching to API rechecks failed GitHub branches before the list reloads',
   const lastCheck = { at: new Date().toISOString(), error: 'Command failed: git fetch --quiet --prune origin' }
   await store.add({ id: 'failed', packageName: 'dk-dsh-demo', source: 'git',
     url: `https://github.com/${REPOSITORY}.git`, branch: 'main', lastCheck })
-  await ops.settings({ ...store.settings(), githubMode: 'api' })
+  const saved = await ops.settings({ ...store.settings(), githubMode: 'api' })
+  assert.deepEqual(saved.recheckIds, ['failed'])
+  assert.equal(store.settings().githubMode, 'api')
+  assert.equal(server.calls.length, 0)
+  await ops.checkAll(saved.recheckIds)
   const [repo] = (await ops.list()).repos
   assert.equal(repo.lastCheck.error, undefined)
   assert.equal(repo.remoteCommit, server.currentSha)
@@ -28,7 +32,8 @@ test('switching to API rechecks failed GitHub branches before the list reloads',
   assert.deepEqual(store.find('failed').lastCheck, lastCheck)
   await ops.settings({ ...store.settings(), githubMode: 'git' })
   server.setRateLimit(true)
-  await ops.settings({ ...store.settings(), githubMode: 'api' })
+  const retry = await ops.settings({ ...store.settings(), githubMode: 'api' })
+  await ops.checkAll(retry.recheckIds)
   assert.match(store.find('failed').lastCheck.error, /rate limit/i)
 })
 
@@ -76,7 +81,8 @@ test('switching from API to Git compares the same branch SHA without a clone or 
   const { id } = store.repos()[0]
   await ops.install(id)
   server.setRateLimit(true)
-  await ops.settings({ ...store.settings(), githubMode: 'git' })
+  const saved = await ops.settings({ ...store.settings(), githubMode: 'git' })
+  await ops.checkAll(saved.recheckIds)
   assert.equal((await ops.list()).repos[0].status, 'current')
   assert.equal(store.find(id).lastCheck.gitCommit, server.currentSha)
   git('-c', 'user.name=test', '-c', 'user.email=test@users.noreply.github.com', 'commit', '--allow-empty', '-qm', 'next')

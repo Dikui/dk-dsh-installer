@@ -41,7 +41,7 @@ export function apply(ctx) {
     }),
     remove: (operations, body) => operations.remove(body.id),
     'build-command': (operations, body) => operations.setBuildCommand(body.id, body.buildCommand),
-    check: (operations) => operations.checkAll(),
+    check: (operations, body) => operations.checkAll(body.recheckIds),
     'check-installer': (operations) => operations.checkInstaller(),
     'update-all': (operations) => operations.updateAll(),
     'update-installer': (operations, body) => operations.updateInstaller(body.commit, body.syncUnknown),

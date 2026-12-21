@@ -2082,7 +2082,7 @@ export function createOperations(ctx, store, {
         const affected = store.repos().filter(repo => repo.packageName !== INSTALLER_PACKAGE
           && sourceOf(repo) === 'git' && (repo.lastCheck?.error || repo.lastCheck?.apiCommit || saved.githubMode === 'api')
           && githubRemote(repo.url))
-        if (affected.length) await operations.checkAll(affected)
+        if (affected.length) return { settings: saved, recheckIds: affected.map(repo => repo.id) }
       }
       return { settings: saved }
     },
@@ -2495,11 +2495,15 @@ export function createOperations(ctx, store, {
 
   return {
     ...operations,
-    checkAll: mutation(async () => {
+    checkAll: mutation(async (recheckIds) => {
       if (checkingRepos) throw new OperationError('busy')
       checkingRepos = true
       try {
-        return await operations.checkAll()
+        if (recheckIds === undefined) return await operations.checkAll()
+        if (!Array.isArray(recheckIds)) throw new OperationError('invalid-request')
+        const selected = new Set(recheckIds)
+        return await operations.checkAll(store.repos().filter(repo => selected.has(repo.id)
+          && repo.packageName !== INSTALLER_PACKAGE && sourceOf(repo) === 'git' && githubRemote(repo.url)))
       } finally {
         checkingRepos = false
       }

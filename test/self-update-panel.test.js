@@ -89,6 +89,25 @@ test('connection test uses unsaved network fields without changing saved setting
   await act(async () => requests[1].respond({ ok: true }))
 })
 
+test('Save finishes before a slow branch retry and preserves unrelated rows', async t => {
+  const repos = [{ id: 'remote', packageName: 'remote-demo', source: 'git', lastCheck: { error: 'Git timed out' } },
+    { id: 'local', packageName: 'local-demo', source: 'tgz' }]
+  const { button, requests, routes, view } = await renderPanel(t, { repos })
+  await act(async () => button('Settings').props.onClick())
+  await act(async () => button('Save').props.onClick())
+  assert.ok(button('Saving…'))
+  await act(async () => requests[0].respond({ ok: true, settings: { githubMode: 'auto' }, recheckIds: ['remote'] }))
+  assert.ok(button('Save'))
+  assert.match(text(view.root), /Settings saved\./)
+  assert.match(text(view.root), /Checking…/)
+  assert.equal(requests[1].route, 'check')
+  assert.deepEqual(requests[1].body, { recheckIds: ['remote'] })
+  assert.equal(routes.filter(route => route.endsWith('/list')).length, 1)
+  await act(async () => requests[1].respond({ ok: true, repos: [{ ...repos[0], lastCheck: {} }] }))
+  assert.doesNotMatch(text(view.root), /Git timed out/)
+  assert.match(text(view.root), /local-demo/)
+})
+
 test('opening and refreshing the repository list skips upstream tracking', async (t) => {
   const { view, button, routes } = await renderPanel(t, {
     repos: [{ id: 'demo', packageName: 'dk-dsh-demo', source: 'tgz', path: '/archives/demo.tgz', installed: true }],
