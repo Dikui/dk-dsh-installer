@@ -50,6 +50,7 @@ export function apply(ctx) {
     scan: (operations) => operations.scan(),
     settings: (operations, body) => operations.settings(body.settings ?? body),
     'test-connection': (operations, body) => operations.testConnection({
+      githubMode: body.githubMode,
       githubIp: body.githubIp, gitCaFile: body.gitCaFile, httpsProxy: body.httpsProxy,
     }),
     'tracking/list': (operations) => operations.trackingList(),

@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoCheckMinutes: 10,
   gitCaFile: '',
   httpsProxy: '',
+  githubMode: 'git',
   githubIp: '',
   skipTlsVerify: false,
   installerTarball: '',
@@ -113,6 +114,7 @@ export function normalizeSettings(input) {
     // Accept the short names used by early settings documents and the page.
     gitCaFile: text(value.gitCaFile) ?? text(value.caFile) ?? '',
     httpsProxy: text(value.httpsProxy) ?? text(value.proxy) ?? '',
+    githubMode: ['api', 'auto'].includes(value.githubMode) ? value.githubMode : 'git',
     githubIp: text(value.githubIp) ?? '',
     skipTlsVerify: flag(value.skipTlsVerify, flag(value.insecureSkipTlsVerify, false)),
     installerTarball: text(value.installerTarball)
@@ -128,6 +130,7 @@ function normalizeCheck(value) {
   const at = text(value.at)
   if (at === undefined || Number.isNaN(Date.parse(at))) return undefined
   const result = { at }
+  if (typeof value.apiCommit === 'string' && /^[a-f0-9]{40}$/i.test(value.apiCommit)) result.apiCommit = value.apiCommit
   const error = text(value.error)
   if (error !== undefined) result.error = error
   const errorReason = text(value.errorReason)

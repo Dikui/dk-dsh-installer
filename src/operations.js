@@ -137,8 +137,35 @@ export class OperationError extends Error {
   }
 }
 
+function remoteApi(url, settings) {
+  if (!['api', 'auto'].includes(settings.githubMode)) return undefined
+  const normalized = scanRegistrationUrl(url)?.replace(/^https:\/\/github\.com:443\//i, 'https://github.com/')
+  if (!/^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/?#]+\/?$/i.test(normalized)) return undefined
+  return githubRepository(normalized)
+}
+
+function needsGit(repo, settings) {
+  return sourceOf(repo) !== 'tgz' && !(sourceOf(repo) === 'git' && remoteApi(repo.url, settings))
+}
+
+// Retry transport failures only, not validation or installation errors.
+async function withRemote(url, settings, viaGit, viaApi) {
+  const repository = remoteApi(url, settings)
+  if (!repository) return viaGit()
+  if (settings.githubMode === 'auto') {
+    try { return await viaGit() } catch (error) {
+      if (!['timeout', 'clone-failed', 'fetch-failed', 'git-unavailable', CERTIFICATE_REASON].includes(error.code)) throw error
+    }
+  }
+  try { return await viaApi(repository) } catch (error) {
+    if (error instanceof TrackingError) throw new OperationError(error.code, error.detail ?? error.message)
+    throw error
+  }
+}
+
 function networkSettings(input) {
   const settings = normalizeSettings(input)
+  if (input.githubMode !== undefined && settings.githubMode !== input.githubMode) throw new OperationError('invalid-settings', 'Invalid GitHub mode')
   if ((input.githubIp !== undefined && typeof input.githubIp !== 'string')
     || (settings.githubIp && (!isIP(settings.githubIp) || settings.githubIp.includes('%')))) {
     throw new OperationError('invalid-settings', 'githubIp must be an IPv4 or IPv6 address')
@@ -498,6 +525,15 @@ async function deriveRemote(repo, settings, base) {
   }
 
   const branch = repo.branch ?? 'main'
+  if (remoteApi(repo.url, settings) && (settings.githubMode === 'api' || repo.lastCheck?.apiCommit)) {
+    const commit = repo.lastCheck?.apiCommit
+    const error = repo.lastCheck?.error !== undefined
+    const updateKnown = !error && tracked && !!commit
+    const updateAvailable = updateKnown && repo.lastInstall.commit !== commit
+    return { ...base, branch, commit, remoteCommit: commit, updateAvailable,
+      status: statusOf({ installed, updateAvailable, updateKnown, error }),
+      errorDetail: repo.lastCheck?.error, flags: repoFlags({ installed, updateAvailable, error }) }
+  }
   const info = await checkoutInfo(dir, settings.gitTimeoutMs, branch, settings)
   if (!info.ok) {
     const missing = info.reason === 'missing-path'
@@ -1679,7 +1715,7 @@ export function createOperations(ctx, store, {
     const buildCommand = typeof input.buildCommand === 'string' ? input.buildCommand.trim() : ''
 
     if (source === 'git') {
-      await requireGit(settings.gitTimeoutMs, settings)
+
       if (rawUrl.length === 0) {
         throw new OperationError('invalid-request', 'a git URL or an absolute local path is required')
       }
@@ -1692,32 +1728,44 @@ export function createOperations(ctx, store, {
         throw new OperationError('invalid-request', 'the branch name contains unsupported characters')
       }
 
-      const root = resolve(expandHome(settings.checkoutRoot))
-      await mkdir(root, { recursive: true, mode: 0o700 })
-      const dir = cachePath(urlValue, settings.checkoutRoot)
-      let cloned = false
-      const existing = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
-      if (existing.ok) {
-        if (!sameRemote(existing.remote, urlValue)) {
-          throw new OperationError('clone-failed', `${dir} already tracks ${existing.remote || 'another remote'}`)
+      const { bundle, cloned, apiCommit } = await withRemote(urlValue, settings, async () => {
+        await requireGit(settings.gitTimeoutMs, settings)
+        const root = resolve(expandHome(settings.checkoutRoot))
+        await mkdir(root, { recursive: true, mode: 0o700 })
+        const dir = cachePath(urlValue, settings.checkoutRoot)
+        let cloned = false
+        const existing = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
+        if (existing.ok) {
+          if (!sameRemote(existing.remote, urlValue)) {
+            throw new OperationError('clone-failed', `${dir} already tracks ${existing.remote || 'another remote'}`)
+          }
+        } else if (existing.reason === 'missing-path') {
+          const clonedResult = await cloneRepo(urlValue, dir, settings.commandTimeoutMs, settings)
+          if (!clonedResult.ok) {
+            await rm(dir, { recursive: true, force: true })
+            throw commandFailure(clonedResult, clonedResult.timedOut ? 'timeout' : 'clone-failed')
+          }
+          cloned = true
+        } else {
+          throw new OperationError(existing.reason, existing.detail)
         }
-      } else if (existing.reason === 'missing-path') {
-        const clonedResult = await cloneRepo(urlValue, dir, settings.commandTimeoutMs, settings)
-        if (!clonedResult.ok) {
-          await rm(dir, { recursive: true, force: true })
-          throw commandFailure(clonedResult, clonedResult.timedOut ? 'timeout' : 'clone-failed')
-        }
-        cloned = true
-      } else {
-        throw new OperationError(existing.reason, existing.detail)
-      }
 
-      const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, urlValue)
-      if (!fetched.ok) throw commandFailure(fetched, fetched.timedOut ? 'timeout' : 'fetch-failed')
-      const moved = await checkoutRemote(dir, branch, settings.gitTimeoutMs, settings)
-      if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
+        const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, urlValue)
+        if (!fetched.ok) throw commandFailure(fetched, fetched.timedOut ? 'timeout' : 'fetch-failed')
+        const moved = await checkoutRemote(dir, branch, settings.gitTimeoutMs, settings)
+        if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
 
-      const bundle = await readBundle(dir)
+        const bundle = await readBundle(dir)
+        return { bundle, cloned }
+      }, async repository => {
+        const timeout = settings.gitTimeoutMs * 3
+        const apiCommit = await resolveTrackingBranch(fetchGitHub, repository, branch, timeout)
+        const manifest = await readTrackingManifest(fetchGitHub, repository, apiCommit, timeout)
+        if (!manifest?.name?.trim() || !manifest?.version?.trim()) throw new OperationError('no-manifest')
+        const paths = new Set((await readTrackingTree(fetchGitHub, repository, apiCommit, timeout)).map(entry => entry.path))
+        for (const patch of bundlePatchFiles(manifest)) if (!paths.has(patch)) throw new OperationError('not-bundle', patch)
+        return { bundle: { manifest }, cloned: false, apiCommit }
+      })
       const duplicate = store.repos().find((repo) => repo.packageName === bundle.manifest.name)
       if (duplicate !== undefined) {
         throw new OperationError('duplicate', `${bundle.manifest.name} is already registered (${entryLabel(duplicate)})`)
@@ -1729,6 +1777,7 @@ export function createOperations(ctx, store, {
         name: bundle.manifest.name,
         source: 'git',
         url: urlValue,
+        ...(apiCommit ? { lastCheck: { at: new Date().toISOString(), apiCommit } } : {}),
         branch,
         buildCommand,
         addedAt: new Date().toISOString(),
@@ -1834,7 +1883,7 @@ export function createOperations(ctx, store, {
     async checkAll() {
       const settings = store.settings()
       const entries = store.repos().filter((repo) => repo.packageName !== INSTALLER_PACKAGE)
-      if (entries.some((entry) => sourceOf(entry) !== 'tgz')) await requireGit(settings.gitTimeoutMs, settings)
+      if (entries.some(entry => needsGit(entry, settings))) await requireGit(settings.gitTimeoutMs, settings)
       // Only remote entries fetch. Entries that share a clone directory must not
       // fetch into it at the same time, so group by directory and keep each
       // group sequential; local git entries are compared with their selected
@@ -1854,16 +1903,15 @@ export function createOperations(ctx, store, {
               fetched[index] = { ok: false, error: 'the entry has no git URL' }
               continue
             }
-            const result = await fetchBranch(
-              cachePath(current.url, settings.checkoutRoot),
-              current.branch ?? 'main',
-              settings.gitTimeoutMs * 3,
-              settings,
-              current.url,
-            )
-            fetched[index] = result.ok ? { ok: true } : { ok: false, error: result.stderr || result.message || 'fetch-failed' }
+            fetched[index] = await withRemote(current.url, settings, async () => {
+              const result = await fetchBranch(cachePath(current.url, settings.checkoutRoot), current.branch ?? 'main',
+                settings.gitTimeoutMs * 3, settings, current.url)
+              if (!result.ok) throw commandFailure(result, result.timedOut ? 'timeout' : 'fetch-failed')
+              return { ok: true }
+            }, async repository => ({ ok: true, apiCommit: await resolveTrackingBranch(fetchGitHub,
+              repository, current.branch ?? 'main', settings.gitTimeoutMs * 3) }))
           } catch (error) {
-            fetched[index] = { ok: false, error: error instanceof Error ? error.message : String(error) }
+            fetched[index] = { ok: false, error: error?.detail || error?.message || String(error) }
           }
         }
       })
@@ -1875,6 +1923,7 @@ export function createOperations(ctx, store, {
         const fetchError = fetchedResult !== undefined && !fetchedResult.ok ? fetchedResult.error : undefined
         const lastCheck = {
           at: new Date().toISOString(),
+          ...(fetchedResult?.apiCommit ? { apiCommit: fetchedResult.apiCommit } : {}),
           ...(fetchError === undefined ? {} : {
             error: fetchError,
             ...(isCertificateFailure(fetchError) ? { errorReason: CERTIFICATE_REASON } : {}),
@@ -1916,6 +1965,8 @@ export function createOperations(ctx, store, {
       const settings = networkSettings(input)
       const url = `https://github.com/${INSTALLER_REPOSITORY}.git`
       const timeout = Math.min(store.settings().gitTimeoutMs, 60000)
+      const probeApi = async () => ({ api: true, head: await resolveTrackingBranch(fetchGitHub, INSTALLER_REPOSITORY, 'main', timeout) })
+      if (settings.githubMode === 'api') return probeApi()
       const cwd = await mkdtemp(join(tmpdir(), 'dki-connect-'))
       try {
         const probe = async (stage, args) => {
@@ -1934,6 +1985,9 @@ export function createOperations(ctx, store, {
         await probe('clone', ['clone', '--quiet', '--depth=1', '--no-checkout', url, 'probe'])
         await probe('fetch', ['-C', 'probe', 'fetch', '--quiet', '--depth=1', 'origin', 'HEAD'])
         return { head }
+      } catch (error) {
+        if (settings.githubMode === 'auto') return probeApi()
+        throw error
       } finally {
         await rm(cwd, { recursive: true, force: true })
       }
@@ -2025,7 +2079,7 @@ export function createOperations(ctx, store, {
         const initialTarget = await checkInstallTarget(await readProfile(ctx))
         if (initialTarget.status === 'skipped') return initialTarget
         const settings = store.settings()
-        if (!batch && source !== 'tgz') await requireGit(settings.gitTimeoutMs, settings)
+        if (!batch && needsGit(repo, settings)) await requireGit(settings.gitTimeoutMs, settings)
         if (source === 'git' && repo.url === undefined) throw new OperationError('no-remote-url', 'the entry has no git URL')
         if (source !== 'git' && (typeof repo.path !== 'string' || repo.path.length === 0)) {
           throw new OperationError('no-local-path', 'the entry has no local path')
@@ -2034,57 +2088,72 @@ export function createOperations(ctx, store, {
         let prepared
         if (source === 'git') {
           const branch = repo.branch ?? 'main'
-          let dir = cachePath(repo.url, settings.checkoutRoot)
-          if (initialTarget.developmentLink !== undefined) {
-            const cache = await realpath(dir).catch(() => resolve(dir))
-            if (isInside(cache, initialTarget.developmentLink) || isInside(initialTarget.developmentLink, cache)) {
-              // Fetching/checking out a remote commit must not rewrite the live development tree.
-              temporaryCheckout = await mkdtemp(join(tmpdir(), 'dki-switch-'))
-              dir = join(temporaryCheckout, 'checkout')
+          prepared = await withRemote(repo.url, settings, async () => {
+            let dir = cachePath(repo.url, settings.checkoutRoot)
+            if (initialTarget.developmentLink !== undefined) {
+              const cache = await realpath(dir).catch(() => resolve(dir))
+              if (isInside(cache, initialTarget.developmentLink) || isInside(initialTarget.developmentLink, cache)) {
+                // Fetching/checking out a remote commit must not rewrite the live development tree.
+                temporaryCheckout = await mkdtemp(join(tmpdir(), 'dki-switch-'))
+                dir = join(temporaryCheckout, 'checkout')
+              }
             }
-          }
 
-          let info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
-          if (!info.ok && info.reason === 'missing-path') {
-            const cloned = await cloneRepo(repo.url, dir, settings.commandTimeoutMs, settings)
-            if (!cloned.ok) {
-              await rm(dir, { recursive: true, force: true })
-              throw commandFailure(cloned, cloned.timedOut ? 'timeout' : 'clone-failed')
+            let info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
+            if (!info.ok && info.reason === 'missing-path') {
+              const cloned = await cloneRepo(repo.url, dir, settings.commandTimeoutMs, settings)
+              if (!cloned.ok) {
+                await rm(dir, { recursive: true, force: true })
+                throw commandFailure(cloned, cloned.timedOut ? 'timeout' : 'clone-failed')
+              }
+              info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
             }
-            info = await checkoutInfo(dir, settings.gitTimeoutMs, undefined, settings)
-          }
-          if (!info.ok) throw new OperationError(info.reason, info.detail)
-          if (!sameRemote(info.remote, repo.url)) {
-            throw new OperationError('clone-mismatch', `the clone tracks ${info.remote || 'no remote'}, expected ${repo.url}`)
-          }
+            if (!info.ok) throw new OperationError(info.reason, info.detail)
+            if (!sameRemote(info.remote, repo.url)) {
+              throw new OperationError('clone-mismatch', `the clone tracks ${info.remote || 'no remote'}, expected ${repo.url}`)
+            }
 
-          const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, repo.url)
-          if (!fetched.ok) {
-            const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
-            const error = (fetched.stderr || fetched.message || code).slice(-6000)
-            await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
-            throw commandFailure(fetched, code)
-          }
-          const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
-            cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
-          })
-          if (!tip.ok) throw commandFailure(tip, tip.timedOut ? 'timeout' : 'branch-missing')
-          const commit = tip.stdout.trim()
-          if (batch) {
-            const hasUpdate = repo.lastInstall.commit !== commit
-            await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
-            if (!hasUpdate) return { status: 'current' }
-          }
-          const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], {
-            cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
-          })
-          if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
+            const fetched = await fetchBranch(dir, branch, settings.gitTimeoutMs * 3, settings, repo.url)
+            if (!fetched.ok) {
+              const code = fetched.timedOut ? 'timeout' : 'fetch-failed'
+              const error = (fetched.stderr || fetched.message || code).slice(-6000)
+              await store.update(id, { lastCheck: { at: new Date().toISOString(), error } })
+              throw commandFailure(fetched, code)
+            }
+            const tip = await git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], {
+              cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
+            })
+            if (!tip.ok) throw commandFailure(tip, tip.timedOut ? 'timeout' : 'branch-missing')
+            const commit = tip.stdout.trim()
+            if (batch) {
+              const hasUpdate = repo.lastInstall.commit !== commit
+              await store.update(id, { lastCheck: { at: new Date().toISOString(), hasUpdate } })
+              if (!hasUpdate) return { status: 'current' }
+            }
+            const moved = await git(['checkout', '--quiet', '--force', '--detach', commit], {
+              cwd: dir, timeout: settings.gitTimeoutMs, transport: settings,
+            })
+            if (!moved.ok) throw commandFailure(moved, moved.timedOut ? 'timeout' : 'branch-missing')
 
-          const archiveRoot = resolve(expandHome(settings.archiveRoot))
-          const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
-          const packed = await packRepo({ dir, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
-          if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
-          prepared = { packed, commit, sourceDir: dir }
+            const archiveRoot = resolve(expandHome(settings.archiveRoot))
+            const directory = await uniqueArchiveDirectory(repo.packageName, archiveRoot)
+            const packed = await packRepo({ dir, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
+            if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
+            return { packed, commit, sourceDir: dir }
+          }, async repository => {
+            const timeout = settings.gitTimeoutMs * 3
+            const commit = await resolveTrackingBranch(fetchGitHub, repository, branch, timeout)
+            if (batch && repo.lastInstall.commit === commit) {
+              await store.update(id, { lastCheck: { at: new Date().toISOString(), apiCommit: commit, hasUpdate: false } })
+              return { status: 'current' }
+            }
+            const manifest = await readTrackingManifest(fetchGitHub, repository, commit, timeout)
+            if (manifest?.name !== repo.packageName || !manifest.version) throw new OperationError('manifest-mismatch')
+            const packed = await packGithubCommit({ fetchGitHub, repository, sha: commit, packageName: repo.packageName,
+              version: manifest.version, settings, blobDir: githubCacheRoot(store) })
+            return { packed, commit, apiCommit: commit }
+          })
+          if (prepared.status === 'current') return prepared
         } else if (source === 'local-git') {
           // The local source is a snapshot of the selected branch's latest
           // commit. Nothing is fetched, checked out or cleaned in the
@@ -2305,7 +2374,7 @@ export function createOperations(ctx, store, {
         await store.update(id, {
           lastInstall,
           ...(previousFailure === undefined ? {} : switchFailuresAfter(store.find(id), beforeInstall)),
-          lastCheck: { at: lastInstall.at, hasUpdate: false },
+          lastCheck: { at: lastInstall.at, hasUpdate: false, ...(prepared.apiCommit ? { apiCommit: prepared.apiCommit } : {}) },
         })
         if (batch) return { status: 'updated', application }
 
@@ -2433,7 +2502,7 @@ export function createOperations(ctx, store, {
           else skip(repo.packageName)
         }
       }
-      if (candidates.some((repo) => sourceOf(repo) !== 'tgz')) await requireGit(store.settings().gitTimeoutMs, store.settings())
+      if (candidates.some(repo => needsGit(repo, store.settings()))) await requireGit(store.settings().gitTimeoutMs, store.settings())
       for (const repo of candidates) {
         const { id, packageName } = repo
         const source = sourceOf(repo)

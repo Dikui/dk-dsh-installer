@@ -89,6 +89,7 @@ window.__ModuleLoader__.load({
         gitCaFileHint: 'A PEM bundle passed only to the git/npm commands this installer starts. The system trust store and global git config are not changed.',
         httpsProxy: 'HTTPS proxy (optional)',
         httpsProxyHint: 'Applied only to the git/npm commands this installer starts.',
+        githubMode: 'GitHub access on this machine', githubAuto: 'Git, then API', githubModeHint: 'API uses verified snapshots without build scripts. Git is the default.',
         githubIp: 'Custom GitHub IP (optional)',
         githubIpHint: 'Only for Git HTTPS on github.com:443. Leave blank to keep existing Git settings. A proxy may resolve the host instead.',
         testConnection: 'Test connection',
@@ -323,6 +324,7 @@ window.__ModuleLoader__.load({
         gitCaFileHint: 'PEM 证书包，只传给安装器自己启动的 git/npm 子进程；不修改系统信任库或全局 git 配置。',
         httpsProxy: 'HTTPS 代理（可选）',
         httpsProxyHint: '只作用于安装器自己启动的 git/npm 子进程。',
+        githubMode: '本机 GitHub 访问模式', githubAuto: 'Git 失败后使用 API', githubModeHint: '默认使用 Git。API 使用校验后的源码快照，不执行构建脚本。',
         githubIp: 'GitHub 自定义 IP（可选）',
         githubIpHint: '仅限 Git 通过 HTTPS 访问 github.com:443。留空沿用已有 Git 配置。使用代理时可能由代理解析域名。',
         testConnection: '测试连接',
@@ -1151,9 +1153,9 @@ window.__ModuleLoader__.load({
         setTestingConnection(true)
         setNotice(null)
         try {
-          const { githubIp, gitCaFile, httpsProxy } = settingsDraft
-          const { head } = await post('test-connection', { githubIp, gitCaFile, httpsProxy })
-          notify(`${tr('connectionPassed')} ${head.slice(0, 8)}`)
+          const { githubMode, githubIp, gitCaFile, httpsProxy } = settingsDraft
+          const { head, api } = await post('test-connection', { githubMode, githubIp, gitCaFile, httpsProxy })
+          notify(`${api ? 'GitHub API ✓' : tr('connectionPassed')} ${head.slice(0, 8)}`)
         } catch (error) {
           notify(error.message, 'error')
         } finally {
@@ -1555,6 +1557,12 @@ window.__ModuleLoader__.load({
                     placeholder: 'http://127.0.0.1:7890',
                     onChange: (event) => setSettingsDraft((current) => ({ ...current, httpsProxy: event.target.value })),
                   })),
+                h(Field, { label: tr('githubMode'), hint: tr('githubModeHint'), wide: true },
+                  h('select', {
+                    className: 'dki-input', value: settingsDraft?.githubMode ?? 'git',
+                    onChange: event => setSettingsDraft(current => ({ ...current, githubMode: event.target.value })),
+                  }, h('option', { value: 'git' }, 'Git'), h('option', { value: 'api' }, 'GitHub API'),
+                  h('option', { value: 'auto' }, tr('githubAuto')))),
                 h(Field, { label: tr('githubIp'), hint: tr('githubIpHint'), wide: true },
                   h('input', {
                     className: 'dki-input', placeholder: '140.82.112.4',
