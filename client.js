@@ -927,8 +927,9 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: `dki-btn ${state.danger ? 'dki-btn-danger' : 'dki-btn-primary'}`, onClick: onConfirm }, state.label)))
     }
 
-    function InstallerPanel({ tr }) {
-      const [data, setData] = useState(null)
+    function InstallerPanel({ tr, cache }) {
+      const [data, setData] = useState(() => cache.data)
+      const requestId = useRef(0)
       const [loading, setLoading] = useState(true)
       const [pageError, setPageError] = useState(null)
       const [checking, setChecking] = useState(false)
@@ -997,29 +998,40 @@ window.__ModuleLoader__.load({
         throw error
       }, [tr])
 
-      const acceptData = useCallback((next) => {
+      const fetchList = useCallback(async () => {
+        const id = ++cache.sequence
+        requestId.current = id
+        const next = await post('list')
+        if (id !== requestId.current) return
+        if (id === cache.sequence) cache.data = next
         setData(next)
         setSettingsDraft({ ...next.settings })
         setScanRootsText((next.settings?.scanRoots ?? []).join('\n'))
-      }, [])
+      }, [cache, post])
+
+      // Include incremental check/install results, but never publish an older panel's state.
+      useEffect(() => {
+        if (data && requestId.current === cache.sequence) cache.data = data
+      }, [cache, data])
 
       const load = useCallback(async () => {
         setLoading(true)
         setPageError(null)
         try {
-          acceptData(await post('list'))
+          await fetchList()
         } catch (error) {
           setPageError(error instanceof Error ? error.message : String(error))
         } finally {
           setLoading(false)
         }
-      }, [acceptData, post])
+      }, [fetchList])
 
       useEffect(() => { void load() }, [load])
 
       const reloadAfter = useCallback(async () => {
-        acceptData(await post('list'))
-      }, [acceptData, post])
+        cache.data = null
+        await fetchList()
+      }, [cache, fetchList])
 
       const repos = Array.isArray(data?.repos) ? data.repos : []
       const hasRegisteredRepos = repos.length > 0
@@ -1064,7 +1076,7 @@ window.__ModuleLoader__.load({
         }
       }, [hasRegisteredRepos, notify, post, tr])
 
-      const autoCheckMinutes = Number(data?.settings?.autoCheckMinutes) || 0
+      const autoCheckMinutes = loading || pageError !== null ? 0 : Number(data?.settings?.autoCheckMinutes) || 0
 
       useEffect(() => {
         if (autoStarted.current || autoCheckMinutes <= 0
@@ -1379,7 +1391,7 @@ window.__ModuleLoader__.load({
                 : installer?.status === 'current' && !lastUpdate ? tr('installerCurrent') : null,
       ].filter(Boolean).join('\n')
       const skipTlsVerify = data?.settings?.skipTlsVerify === true
-      const mutationsBlocked = updatingAll || updatingInstaller
+      const mutationsBlocked = loading || pageError !== null || updatingAll || updatingInstaller
       const updateActionsDisabled = loading || checking || checkingInstaller || mutationsBlocked || busyRef.current !== null
       const hasBatchCandidates = repos.some((repo) => repo.batchEligible === true)
       const updates = repos.filter((repo) => !switchFailureOf(repo) && repo.flags?.hasUpdate === true).length
@@ -1400,9 +1412,9 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dki-btn dki-btn-ghost',
-              disabled: loading || mutationsBlocked,
+              disabled: loading || updatingAll || updatingInstaller || busyRef.current !== null || checking || checkingInstaller,
               onClick: () => { void load() },
-            }, tr('refresh')),
+            }, loading && data ? tr('refresh') + '…' : tr('refresh')),
             h('div', { className: 'dki-update-actions' },
               h('button', {
                 type: 'button',
@@ -1425,6 +1437,7 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dki-btn',
+              disabled: loading || pageError !== null,
               onClick: () => setSettingsOpen((open) => !open),
             }, tr('settings')),
             h('button', {
@@ -1473,6 +1486,9 @@ window.__ModuleLoader__.load({
               : null)),
 
         h('div', { className: 'dki-scroll' },
+          data && pageError !== null
+            ? h('div', { className: 'dki-note dki-note-error', role: 'alert' }, tr('loadFailed'), ' ', pageError)
+            : null,
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
           notice !== null
             ? h('div', { role: 'status', className: `dki-notice dki-notice-${notice.tone}` }, notice.text)
@@ -1695,9 +1711,9 @@ window.__ModuleLoader__.load({
                 })))
             : null,
 
-          loading
+          loading && !data
             ? h('div', { className: 'dki-empty' }, h('p', null, tr('loading')))
-            : pageError !== null
+            : pageError !== null && !data
               ? h('div', { className: 'dki-empty' },
                 h('h2', null, tr('loadFailed')),
                 h('p', null, pageError),
@@ -1777,11 +1793,13 @@ window.__ModuleLoader__.load({
           return messages.en[key] ?? key
         }
 
+        // Keep the snapshot in this plugin instance only, never in browser storage.
+        const cache = { data: null, sequence: 0 }
         effect(installStyles, 'dk-dsh-installer: styles')
         effect(() => ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: ID,
-        }, () => h(InstallerPanel, { tr }))), 'dk-dsh-installer: main panel')
+        }, () => h(InstallerPanel, { tr, cache }))), 'dk-dsh-installer: main panel')
         effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: ID,

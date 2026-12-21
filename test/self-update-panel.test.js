@@ -15,6 +15,7 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   let pageSettings = { autoCheckMinutes, ...settings }
   let installer = { version: '1.2.3', status: 'unchecked' }
   let listFailure
+  let listGate
   let render
   let now = 100_000
   let tick
@@ -28,6 +29,7 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
     routes.push(url)
     const route = url.split('/').pop()
     if (route === 'list') {
+      if (listGate) await listGate.promise
       if (listFailure) return Response.json({ ok: false, detail: listFailure }, { status: 500 })
       return Response.json({ ok: true, installer, repos, githubAuth, settings: pageSettings })
     }
@@ -52,7 +54,13 @@ async function renderPanel(t, { autoCheckMinutes = 0, repos = [], locale = 'en',
   const button = (label) => view.root.findAllByType('button').find((node) => text(node) === label)
   const headerText = () => text(view.root.findByType('header'))
   return {
-    view, button, headerText, requests, routes,
+    get view() { return view }, button, headerText, requests, routes,
+    async reopenPending() {
+      await act(async () => view.unmount())
+      listGate = Promise.withResolvers()
+      await act(async () => { view = create(render()) })
+      return () => act(async () => { listGate.resolve() })
+    },
     setRepos: (next) => { repos = next },
     failList: (detail) => { listFailure = detail },
     elapse: (ms) => { now += ms; tick() },
@@ -91,6 +99,30 @@ test('opening and refreshing the repository list skips upstream tracking', async
   assert.doesNotMatch(text(view.root), /Track upstream|Save upstream/)
   const scroll = view.root.findByProps({ className: 'dki-scroll' })
   assert.match(text(scroll.findByType('article')), /dk-dsh-demo/)
+})
+
+test('reopening shows cached rows before the list responds, then replaces them', async (t) => {
+  const panel = await renderPanel(t, { repos: [{ id: 'demo', packageName: 'old-plugin' }] })
+  panel.setRepos([{ id: 'new', packageName: 'new-plugin' }])
+  const finish = await panel.reopenPending()
+  assert.match(text(panel.view.root), /old-plugin/)
+  assert.doesNotMatch(text(panel.view.root), /Loading/)
+  await finish()
+  assert.match(text(panel.view.root), /new-plugin/)
+  assert.doesNotMatch(text(panel.view.root), /old-plugin/)
+})
+
+test('failed background refresh keeps cached rows visible and allows retry', async (t) => {
+  const panel = await renderPanel(t, { repos: [{ id: 'demo', packageName: 'cached-plugin' }] })
+  panel.failList('offline')
+  const finish = await panel.reopenPending()
+  await finish()
+  assert.match(text(panel.view.root), /cached-plugin/)
+  assert.match(text(panel.view.root), /offline/)
+  panel.failList(null)
+  panel.setRepos([])
+  await act(async () => panel.button('Refresh').props.onClick())
+  assert.doesNotMatch(text(panel.view.root), /offline|cached-plugin/)
 })
 
 test('only settings shows the configured GitHub token source and quota', async (t) => {
@@ -174,7 +206,8 @@ test('a successful switch keeps its verified card and restart guidance if list r
 // Small regression: removing a link without verifying its replacement is not an installed success.
 test('a partial development-link switch shows an unverified package entry and retries installation', async (t) => {
   const linked = { id: 'demo', packageName: 'demo-plugin', installed: true, developmentLink: '/worktrees/demo' }
-  const { view, button, requests, setRepos } = await renderPanel(t, { repos: [linked] })
+  const panel = await renderPanel(t, { repos: [linked] })
+  const { view, button, requests, setRepos } = panel
   await act(async () => button('Switch to packaged install').props.onClick())
   const dialog = view.root.findByProps({ role: 'dialog' })
   await act(async () => dialog.findAllByType('button').find((node) => text(node) === 'Switch to packaged install').props.onClick())
@@ -205,6 +238,10 @@ test('a partial development-link switch shows an unverified package entry and re
   await act(async () => requests[1].respond({ ok: true, result: { application: 'applied' } }))
   assert.equal(button('Retry'), undefined)
   assert.match(text(view.root), /Package installed\./)
+  const finish = await panel.reopenPending()
+  assert.match(text(panel.view.root), /demo-plugin/)
+  assert.doesNotMatch(text(panel.view.root), /Switch to packaged install|Retry/)
+  await finish()
 })
 
 // Small regression: a failed refresh cannot mask the reason the switch was blocked.

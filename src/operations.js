@@ -1841,23 +1841,23 @@ export function createOperations(ctx, store, {
 
     async list() {
       const profile = await readProfile(ctx)
-      const repos = []
-      for (const repo of store.repos()) {
+      const settings = store.settings()
+      const repos = await mapLimit(store.repos(), CHECK_CONCURRENCY, async (repo) => {
         try {
-          repos.push(await derive(repo, store.settings(), profile))
+          return await derive(repo, settings, profile)
         } catch (error) {
-          repos.push({
+          return {
             ...repo,
             status: 'error',
             error: error instanceof OperationError ? error.code : 'operation-error',
             errorDetail: error instanceof Error ? error.message : String(error),
-          })
+          }
         }
-      }
+      })
       return {
         profile: { name: profile.name, dir: profile.dir },
         registryPath: store.path,
-        settings: store.settings(),
+        settings,
         repos,
         installer,
         githubAuth: await authStatus(),
