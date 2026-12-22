@@ -84,14 +84,27 @@ function pumpOperationQueue(profileDir, state) {
   if (state.active === 0) operationLocks.delete(profileDir)
 }
 
-function acquireOperationLock(profileDir, exclusive) {
+function acquireOperationLock(profileDir, exclusive, signal) {
+  signal?.throwIfAborted()
   let state = operationLocks.get(profileDir)
   if (state === undefined) {
     state = { active: 0, queue: [], exclusiveActive: false }
     operationLocks.set(profileDir, state)
   }
-  return new Promise((resolve) => {
-    state.queue.push({ exclusive, start: () => resolve(state) })
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      const index = state.queue.indexOf(entry)
+      if (index < 0) return
+      state.queue.splice(index, 1)
+      reject(signal.reason)
+      pumpOperationQueue(profileDir, state)
+    }
+    const entry = { exclusive, start: () => {
+      signal?.removeEventListener('abort', cancel)
+      resolve(state)
+    } }
+    signal?.addEventListener('abort', cancel, { once: true })
+    state.queue.push(entry)
     pumpOperationQueue(profileDir, state)
   })
 }
@@ -1102,15 +1115,20 @@ async function savedTrackingPackage(profile, packageName, tarball) {
  * }} options - Commit and packaging options.
  * @returns {Promise<Record<string, any>>} Successful npm pack result.
  */
-async function packGithubCommit({ fetchGitHub, repository, sha, packageName, version, settings, blobDir, remoteBranch = false }) {
+async function packGithubCommit({ fetchGitHub, repository, sha, packageName, version, settings, blobDir, remoteBranch = false, job }) {
   const timeoutMs = Math.max(15000, settings.gitTimeoutMs * 3)
   let temporary
   try {
-    const entries = await readTrackingTree(fetchGitHub, repository, sha, timeoutMs)
+    const entries = await readTrackingTree(fetchGitHub, repository, sha, timeoutMs, { signal: job?.controller.signal })
     if (!entries.some((entry) => entry.path === 'package.json')) {
       throw new TrackingError('tracking-manifest-mismatch', 'the commit has no root package.json')
     }
-    await downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs, { retryNetwork: remoteBranch })
+    await downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs, {
+      retryNetwork: remoteBranch, signal: job?.controller.signal,
+      onProgress: (done, total) => { if (job) Object.assign(job, { done, total }) },
+    })
+    job?.controller.signal.throwIfAborted()
+    if (job) Object.assign(job, { phase: 'packing', cancellable: false })
     temporary = await mkdtemp(join(tmpdir(), 'dki-github-'))
     await materializeTrackingTree(entries, blobDir, temporary)
     const manifestResult = await readJson(join(temporary, 'package.json'))
@@ -1252,8 +1270,8 @@ export function createOperations(ctx, store, {
     }
   }
 
-  const lock = (exclusive, run) => async (...args) => {
-    const state = await acquireOperationLock(profileDir, exclusive)
+  const lock = (exclusive, run, signal) => async (...args) => {
+    const state = await acquireOperationLock(profileDir, exclusive, signal)
     try {
       return await run(...args)
     } finally {
@@ -1846,7 +1864,84 @@ export function createOperations(ctx, store, {
     return settle(await inspect(store, repo, ctx), { cloned: false })
   }
 
+  const jobs = new Map()
+  async function prepareApi(repo, settings, repository, batch, job) {
+    const signal = job.controller.signal
+    Object.assign(job, { phase: 'downloading', cancellable: true })
+    const timeout = settings.gitTimeoutMs * 3
+    const commit = await resolveTrackingBranch(fetchGitHub, repository, repo.branch ?? 'main', timeout, { signal })
+    signal.throwIfAborted()
+    if (batch && repo.lastInstall?.commit === commit) return { status: 'current', commit }
+    const manifest = await readTrackingManifest(fetchGitHub, repository, commit, timeout, { signal })
+    signal.throwIfAborted()
+    if (manifest?.name !== repo.packageName || !manifest.version) throw new OperationError('manifest-mismatch')
+    // A prepack hook is optional for a prebuilt snapshot. Never execute it:
+    // packGithubCommit uses --ignore-scripts and checks the actual tarball.
+    if (repo.buildCommand?.trim() || settings.defaultBuildCommand?.trim() || manifest.scripts?.prepare) {
+      throw new OperationError('api-build-required', 'GitHub API snapshots cannot run configured build or prepare commands. Use Git or a prebuilt tarball.')
+    }
+    const packed = await packGithubCommit({ fetchGitHub, repository, sha: commit, packageName: repo.packageName,
+      remoteBranch: true, version: manifest.version, settings, blobDir: githubCacheRoot(store), job })
+    return { packed, commit, apiCommit: commit }
+  }
+
+  // Only immutable API snapshots may be prepared outside the profile lock.
+  // Git checkouts, builds, link confirmation, rollback and writes stay exclusive.
+  async function runInstall(id, options) {
+    if (typeof id !== 'string' || !id) throw new OperationError('invalid-request')
+    const repo = store.find(id)
+    if (!repo) throw new OperationError('not-found')
+    if (repo.packageName === INSTALLER_PACKAGE) throw new OperationError('operation-error')
+    const settings = store.settings()
+    const parallel = sourceOf(repo) === 'git' && settings.githubMode === 'api' && remoteApi(repo.url, settings)
+    const previous = jobs.get(id)
+    if (previous?.controller && parallel) throw new OperationError('busy')
+    const job = { id, repoId: id, packageName: repo.packageName, phase: 'queued', cancellable: true, controller: new AbortController() }
+    if (!previous?.controller) jobs.set(id, job)
+    const { signal } = job.controller
+    const fingerprint = r => JSON.stringify([r?.url, r?.branch, r?.packageName, r?.source, r?.buildCommand, r?.lastInstall, store.settings()])
+    const original = fingerprint(repo)
+    try {
+      const before = parallel ? await lock(false, async () => {
+        const profile = await readProfile(ctx)
+        requireProfileLock(profile)
+        return profilePackage(profile, repo.packageName)
+      }, signal)() : undefined
+      signal.throwIfAborted()
+      if (before && !options.batch && before.developmentLink !== options.replaceDevelopmentLink) {
+        throw new OperationError('development-link-confirmation', before.developmentLink)
+      }
+      const snapshot = parallel ? await withRemote(repo.url, settings, undefined,
+        repository => prepareApi(repo, settings, repository, options.batch, job)) : undefined
+      signal.throwIfAborted()
+      Object.assign(job, { phase: 'queued', cancellable: true })
+      const result = await lock(true, async () => {
+        signal.throwIfAborted()
+        if (snapshot && fingerprint(store.find(id)) !== original) throw new OperationError('manifest-mismatch', 'Source or settings changed; retry.')
+        jobs.set(id, job)
+        Object.assign(job, { phase: snapshot ? 'installing' : 'packing', cancellable: false })
+        return operations.install(id, { ...options, snapshot, job, before })
+      }, signal)()
+      if (jobs.get(id) === job) jobs.delete(id)
+      return result
+    } catch (error) {
+      const failure = signal.aborted ? signal.reason : error
+      Object.assign(job, { phase: signal.aborted ? 'cancelled' : 'failed', cancellable: false,
+        error: failure instanceof OperationError ? failure.code : 'operation-error' })
+      throw failure
+    } finally {
+      delete job.controller
+    }
+  }
+
   const operations = {
+    progress: () => ({ jobs: Array.from(jobs.values(), ({ controller, ...status }) => status) }),
+    cancel(id) {
+      const job = jobs.get(id)
+      if (!job?.cancellable) return { cancelled: false }
+      job.controller.abort(new OperationError('cancelled'))
+      return { cancelled: true }
+    },
     registryPath: store.path,
 
     async list() {
@@ -2087,7 +2182,7 @@ export function createOperations(ctx, store, {
       return { settings: saved }
     },
 
-    async install(id, { batch = false, replaceDevelopmentLink } = {}) {
+    async install(id, { batch = false, replaceDevelopmentLink, snapshot, job, before } = {}) {
       if (typeof id !== 'string' || id.length === 0) throw new OperationError('invalid-request', 'id is required')
       if (busy.has(id)) throw new OperationError('busy', id)
       busy.add(id)
@@ -2100,6 +2195,7 @@ export function createOperations(ctx, store, {
         const checkInstallTarget = async (profile) => {
           requireProfileLock(profile)
           const target = await profilePackage(profile, repo.packageName)
+          if (before && target.spec !== before.spec) throw new OperationError('switch-dependency-changed')
           const { developmentLink } = target
           if (batch && !trackedInstall(repo, profile, target)) {
             return { status: 'skipped', reason: developmentLink === undefined ? undefined : 'development-link' }
@@ -2122,7 +2218,7 @@ export function createOperations(ctx, store, {
         let prepared
         if (source === 'git') {
           const branch = repo.branch ?? 'main'
-          prepared = await withRemote(repo.url, settings, async () => {
+          prepared = snapshot ?? await withRemote(repo.url, settings, async () => {
             let dir = cachePath(repo.url, settings.checkoutRoot)
             if (initialTarget.developmentLink !== undefined) {
               const cache = await realpath(dir).catch(() => resolve(dir))
@@ -2176,22 +2272,10 @@ export function createOperations(ctx, store, {
             const packed = await packRepo({ dir, buildCommand: repo.buildCommand }, settings, { archiveRoot, directoryName: basename(directory) })
             if (!packed.ok) throw new OperationError(packed.reason, packed.detail ?? packed.output)
             return { packed, commit, sourceDir: dir }
-          }, async repository => {
-            const timeout = settings.gitTimeoutMs * 3
-            const commit = await resolveTrackingBranch(fetchGitHub, repository, branch, timeout)
-            if (batch && repo.lastInstall.commit === commit) {
-              await store.update(id, { lastCheck: { at: new Date().toISOString(), apiCommit: commit, hasUpdate: false } })
-              return { status: 'current' }
-            }
-            const manifest = await readTrackingManifest(fetchGitHub, repository, commit, timeout)
-            if (manifest?.name !== repo.packageName || !manifest.version) throw new OperationError('manifest-mismatch')
-            if (repo.buildCommand?.trim() || settings.defaultBuildCommand?.trim() || manifest.scripts?.prepare || manifest.scripts?.prepack) {
-              throw new OperationError('api-build-required', 'GitHub API snapshots cannot run configured build, prepare or prepack commands. Use Git or a prebuilt tarball.')
-            }
-            const packed = await packGithubCommit({ fetchGitHub, repository, sha: commit, packageName: repo.packageName, remoteBranch: true,
-              version: manifest.version, settings, blobDir: githubCacheRoot(store) })
-            return { packed, commit, apiCommit: commit }
-          })
+          }, repository => prepareApi(repo, settings, repository, batch, job))
+          if (prepared.status === 'current' && prepared.commit) {
+            await store.update(id, { lastCheck: { at: new Date().toISOString(), apiCommit: prepared.commit, hasUpdate: false } })
+          }
           if (prepared.status === 'current') return prepared
         } else if (source === 'local-git') {
           // The local source is a snapshot of the selected branch's latest
@@ -2279,6 +2363,7 @@ export function createOperations(ctx, store, {
         const archiveHash = await fileDigest(packed.tarball)
         if (!archiveHash.ok) throw new OperationError('pack-failed', archiveHash.detail)
         // A build may have taken minutes. Re-check the link before touching the profile.
+        Object.assign(job, { phase: 'installing', cancellable: false })
         const beforeInstall = await readProfile(ctx)
         const target = await checkInstallTarget(beforeInstall)
         if (target.status === 'skipped') return target
@@ -2522,35 +2607,38 @@ export function createOperations(ctx, store, {
     remove: mutation(operations.remove),
     settings: exclusiveMutation(operations.settings),
     testConnection: mutation(operations.testConnection),
-    install: exclusiveMutation((id, replaceDevelopmentLink) => operations.install(id, { replaceDevelopmentLink })),
+    install: (id, replaceDevelopmentLink) => runInstall(id, { replaceDevelopmentLink }),
     uninstall: exclusiveMutation(operations.uninstall),
     trackingRegister: mutation((input) => trackingRegister(input)),
     trackingCheck: mutation((packageName) => trackingCheck(packageName)),
     trackingInstall: exclusiveMutation((packageName, sha) => trackingInstall(packageName, sha)),
-    updateAll: exclusiveMutation(async () => {
-      const profile = await readProfile(ctx)
-      requireProfileLock(profile)
+    async updateAll() {
       const result = { updated: [], failed: [], skipped: [], current: 0 }
       const skip = (packageName, reason) => {
         result.skipped.push(packageName)
         if (reason === 'development-link') (result.skippedDevelopmentLinks ??= []).push(packageName)
       }
-      const candidates = []
-      for (const repo of store.repos()) {
-        if (repo.packageName === INSTALLER_PACKAGE) continue
-        const target = await profilePackage(profile, repo.packageName)
-        if (target.developmentLink !== undefined) skip(repo.packageName, 'development-link')
-        else if (target.spec !== undefined) {
-          if (trackedInstall(repo, profile, target)) candidates.push(repo)
-          else skip(repo.packageName)
+      const candidates = await exclusiveMutation(async () => {
+        const profile = await readProfile(ctx)
+        requireProfileLock(profile)
+        const selected = []
+        for (const repo of store.repos()) {
+          if (repo.packageName === INSTALLER_PACKAGE) continue
+          const target = await profilePackage(profile, repo.packageName)
+          if (target.developmentLink !== undefined) skip(repo.packageName, 'development-link')
+          else if (target.spec !== undefined) {
+            if (trackedInstall(repo, profile, target)) selected.push(repo)
+            else skip(repo.packageName)
+          }
         }
-      }
-      if (candidates.some(repo => needsGit(repo, store.settings()))) await requireGit(store.settings().gitTimeoutMs, store.settings())
-      for (const repo of candidates) {
+        if (selected.some(repo => needsGit(repo, store.settings()))) await requireGit(store.settings().gitTimeoutMs, store.settings())
+        return selected
+      })()
+      await mapLimit(candidates, 3, async repo => {
         const { id, packageName } = repo
         const source = sourceOf(repo)
         try {
-          const { status, application, reason } = await operations.install(id, { batch: true })
+          const { status, application, reason } = await runInstall(id, { batch: true })
           if (status === 'current') result.current += 1
           else if (status === 'updated') result.updated.push({ packageName, source, application })
           else skip(packageName, reason)
@@ -2559,9 +2647,9 @@ export function createOperations(ctx, store, {
           const detail = error instanceof OperationError ? error.detail : String(error)
           result.failed.push({ packageName, source, reason, detail: detail?.slice(-6000) })
         }
-      }
+      })
       return result
-    }),
+    },
   }
 }
 

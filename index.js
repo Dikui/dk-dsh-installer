@@ -32,6 +32,8 @@ export function apply(ctx) {
 
   const handlers = {
     list: (operations) => operations.list(),
+    progress: (operations) => operations.progress(),
+    cancel: (operations, body) => operations.cancel(body.id),
     register: (operations, body) => operations.register({
       url: body.url,
       path: body.path,

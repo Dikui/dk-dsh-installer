@@ -112,38 +112,89 @@ function networkErrorDetail(error) {
   return text.length > 0 ? `${error.message}: ${text}` : error.message
 }
 
+/** @param {unknown} value @returns {boolean} Whether the value is an AbortSignal. */
+function isAbortSignal(value) {
+  return typeof AbortSignal === 'function' && value instanceof AbortSignal
+}
+
+/** @param {unknown} reason @returns {Error} An Error suitable for throwing. */
+function abortReason(reason) {
+  return reason instanceof Error ? reason : new DOMException('This operation was aborted', 'AbortError')
+}
+
+/**
+ * Settle like `promise`, but reject as soon as `signal` aborts. Fetch
+ * implementations are expected to reject on abort themselves; this guard keeps
+ * a stalled transport from outliving a cancellation even if they do not.
+ * @template T
+ * @param {Promise<T>} promise - Work to wait for.
+ * @param {AbortSignal} signal - Cancellation signal.
+ * @returns {Promise<T>} Settled promise.
+ */
+function untilAborted(promise, signal) {
+  if (signal.aborted) {
+    promise.catch(() => {})
+    return Promise.reject(abortReason(signal.reason))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {})
+      reject(abortReason(signal.reason))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+}
+
 /**
  * Read one JSON document from `api.github.com`, distinguishing an exhausted
  * anonymous quota from an ordinary HTTP or transport failure.
+ *
+ * One deadline covers the request headers and the whole body read, so a server
+ * that stalls before or during the body cannot hang the call. The caller's
+ * signal is forwarded to fetch; cancellation also stops waiting on a fetch
+ * implementation that ignores it, and releases the response body.
  * @param {typeof fetch} fetchGitHub - Fetch implementation.
  * @param {string} url - API URL.
- * @param {{ timeoutMs: number, headers?: Record<string, string> }} options - Request options.
+ * @param {{ timeoutMs: number, headers?: Record<string, string>, signal?: AbortSignal }} options - Request options.
  * @returns {Promise<any>} Parsed JSON value.
  */
-async function requestJson(fetchGitHub, url, { timeoutMs, headers = {} }) {
+async function requestJson(fetchGitHub, url, { timeoutMs, headers = {}, signal }) {
+  const callSignal = isAbortSignal(signal) ? signal : undefined
+  if (callSignal?.aborted) throw abortReason(callSignal.reason)
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const combined = callSignal === undefined ? timeout : AbortSignal.any([callSignal, timeout])
+  const failure = (error) => {
+    if (callSignal?.aborted) return abortReason(callSignal.reason)
+    if (timeout.aborted || error?.name === 'TimeoutError') {
+      return new TrackingError('tracking-timeout', `${url}: GitHub API request timed out`)
+    }
+    return new TrackingError('tracking-network', `${url}: ${networkErrorDetail(error)}`)
+  }
   let response
   try {
-    response = await fetchGitHub(url, {
+    response = await untilAborted(Promise.resolve().then(() => fetchGitHub(url, {
       headers: requestHeaders(headers),
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    })
+      signal: combined,
+    })), combined)
   } catch (error) {
-    throw new TrackingError(
-      error?.name === 'TimeoutError' ? 'tracking-timeout' : 'tracking-network',
-      `${url}: ${networkErrorDetail(error)}`,
-    )
+    throw failure(error)
   }
   const declared = Number(response.headers?.get?.('content-length'))
   if (Number.isFinite(declared) && declared > MAX_JSON_BYTES) {
-    await response.body?.cancel?.()
+    cancelBody(response)
     throw new TrackingError('tracking-too-large', `${url}: response is too large`)
   }
   let text
   try {
-    text = await response.text()
+    text = await untilAborted(response.text(), combined)
   } catch (error) {
-    throw new TrackingError('tracking-network', `${url}: ${error instanceof Error ? error.message : String(error)}`)
+    cancelBody(response)
+    throw failure(error)
   }
   if (!response.ok) {
     const resetAt = rateLimitReset(response)
@@ -169,12 +220,13 @@ async function requestJson(fetchGitHub, url, { timeoutMs, headers = {} }) {
  * @param {typeof fetch} fetchGitHub - Fetch implementation.
  * @param {string} repository - `owner/repo`.
  * @param {string} branch - Branch name.
- * @param {number} timeoutMs - Request timeout.
+ * @param {number} timeoutMs - Per-request timeout.
+ * @param {{ signal?: AbortSignal }} [options] - Cancellation options.
  * @returns {Promise<string>} Full commit SHA.
  */
-export async function resolveTrackingBranch(fetchGitHub, repository, branch, timeoutMs) {
+export async function resolveTrackingBranch(fetchGitHub, repository, branch, timeoutMs, { signal } = {}) {
   const refPath = branch.split('/').map((part) => encodeURIComponent(part)).join('/')
-  const value = await requestJson(fetchGitHub, apiUrl(repository, `git/ref/heads/${refPath}`), { timeoutMs })
+  const value = await requestJson(fetchGitHub, apiUrl(repository, `git/ref/heads/${refPath}`), { timeoutMs, signal })
   const sha = value?.object?.sha
   if (value?.object?.type !== 'commit' || !isFullCommit(sha)) {
     throw new TrackingError('tracking-invalid-response', `${repository}@${branch}: GitHub did not return a full commit`)
@@ -207,14 +259,16 @@ function decodeManifest(value) {
  * @param {typeof fetch} fetchGitHub - Fetch implementation.
  * @param {string} repository - `owner/repo`.
  * @param {string} sha - Full commit SHA.
- * @param {number} timeoutMs - Request timeout.
+ * @param {number} timeoutMs - Per-request timeout.
+ * @param {{ signal?: AbortSignal }} [options] - Cancellation options.
  * @returns {Promise<any>} Package manifest.
  */
-export async function readTrackingManifest(fetchGitHub, repository, sha, timeoutMs) {
+export async function readTrackingManifest(fetchGitHub, repository, sha, timeoutMs, { signal } = {}) {
   if (!isFullCommit(sha)) throw new TrackingError('invalid-request', 'a full commit is required')
   const value = await requestJson(fetchGitHub, apiUrl(repository, `contents/package.json?ref=${sha}`), {
     timeoutMs,
     headers: { Accept: 'application/vnd.github+json' },
+    signal,
   })
   return decodeManifest(value)
 }
@@ -239,12 +293,13 @@ function gitBlobSha(buffer) {
  * @param {typeof fetch} fetchGitHub - Fetch implementation.
  * @param {string} repository - `owner/repo`.
  * @param {string} sha - Full commit SHA.
- * @param {number} timeoutMs - Request timeout.
+ * @param {number} timeoutMs - Per-request timeout.
+ * @param {{ signal?: AbortSignal }} [options] - Cancellation options.
  * @returns {Promise<Array<{ path: string, mode: string, sha: string, size?: number }>>} Blob entries.
  */
-export async function readTrackingTree(fetchGitHub, repository, sha, timeoutMs) {
+export async function readTrackingTree(fetchGitHub, repository, sha, timeoutMs, { signal } = {}) {
   if (!isFullCommit(sha)) throw new TrackingError('invalid-request', 'a full commit is required')
-  const value = await requestJson(fetchGitHub, apiUrl(repository, `git/trees/${sha}?recursive=1`), { timeoutMs })
+  const value = await requestJson(fetchGitHub, apiUrl(repository, `git/trees/${sha}?recursive=1`), { timeoutMs, signal })
   if (value?.truncated === true) {
     throw new TrackingError('tracking-tree-truncated', 'GitHub truncated the commit tree; this repository is too large')
   }
@@ -303,34 +358,134 @@ async function cachedBlob(path, entry) {
 }
 
 /**
+ * Fingerprint of a blob that is already cached. Every known-size fingerprint
+ * is credited at the start so `done` never ends below `total`.
+ * @param {Array<{ sha: string, size?: number }>} entries - Tree entries.
+ * @returns {{ total: number, known: Set<string> }} Expected byte total and cached fingerprints.
+ */
+function progressBaseline(entries) {
+  const known = new Set()
+  let total = 0
+  for (const entry of entries) {
+    if (typeof entry.size === 'number' && entry.size >= 0) {
+      const key = `${entry.sha}:${entry.size}`
+      if (!known.has(key)) {
+        known.add(key)
+        total += entry.size
+      }
+    }
+  }
+  return { total, known }
+}
+
+/** @param {unknown} onProgress @param {number} done @param {number} total @param {object} [entry] @returns {void} */
+function notifyProgress(onProgress, done, total, entry) {
+  if (typeof onProgress !== 'function') return
+  try {
+    onProgress(done, total, entry)
+  } catch {
+    // A progress observer must never break or slow the download.
+  }
+}
+
+/**
+ * Cancel a response body without ever waiting on a transport that does not
+ * settle `cancel()`. The returned promise is safe to ignore.
+ * @param {Response} response - Response whose body is no longer needed.
+ * @returns {void}
+ */
+function cancelBody(response) {
+  try {
+    const result = response?.body?.cancel?.()
+    if (result !== undefined) Promise.resolve(result).catch(() => {})
+  } catch {
+    // A body that is already closed or errored needs no cancellation.
+  }
+}
+
+/**
  * Download every missing blob for a tree into the content-addressed cache.
  * Verified blobs are kept across failed installs, so retrying the same SHA does
  * not download them again.
+ *
+ * Cancellation (the caller's signal) aborts every request in flight and stops
+ * scheduling immediately. A fatal failure (rate limit, HTTP error, invalid or
+ * mismatched blob) also stops scheduling; requests already in flight finish and
+ * keep their verified blobs. With `retryNetwork`, a `tracking-network` or
+ * `tracking-timeout` failure only queues the blob for the single retry pass
+ * (up to `BLOB_CONCURRENCY` entries) while the other workers keep going; those
+ * blobs are retried one at a time afterwards with the original timeout.
  * @param {typeof fetch} fetchGitHub - Fetch implementation.
  * @param {string} repository - `owner/repo`.
  * @param {Array<{ path: string, sha: string, size?: number }>} entries - Tree entries.
  * @param {string} blobDir - Cache directory.
  * @param {number} timeoutMs - Per-request timeout.
- * @param {{ retryNetwork?: boolean }} [options] - Remote branch snapshots only.
+ * @param {{
+ *   retryNetwork?: boolean,
+ *   signal?: AbortSignal,
+ *   onProgress?: (done: number, total: number, entry?: { path: string, sha: string }) => void,
+ *   concurrency?: number,
+ * }} [options] - Remote branch retries, cancellation, progress and worker count.
  * @returns {Promise<void>} Resolves when every blob is verified and stored.
  */
-export async function downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs, { retryNetwork = false } = {}) {
+export async function downloadTrackingBlobs(fetchGitHub, repository, entries, blobDir, timeoutMs, {
+  retryNetwork = false,
+  signal,
+  onProgress,
+  concurrency = BLOB_CONCURRENCY,
+} = {}) {
+  const callSignal = isAbortSignal(signal) ? signal : undefined
+  if (callSignal?.aborted) throw abortReason(callSignal.reason)
   await mkdir(blobDir, { recursive: true, mode: 0o700 })
+  if (callSignal?.aborted) throw abortReason(callSignal.reason)
+
+  const { total } = progressBaseline(entries)
+  const credited = new Set()
+  let done = 0
+  const credit = (entry) => {
+    if (typeof entry.size !== 'number' || entry.size < 0) return
+    const key = `${entry.sha}:${entry.size}`
+    if (credited.has(key)) return
+    credited.add(key)
+    done += entry.size
+  }
+  const report = (entry) => notifyProgress(onProgress, done, total, entry)
+  report()
+
+  const requestAbort = new AbortController()
+  const abortRequests = (reason) => {
+    if (!requestAbort.signal.aborted) requestAbort.abort(reason)
+  }
+  const onCallerAbort = () => abortRequests(abortReason(callSignal.reason))
+  if (callSignal !== undefined) callSignal.addEventListener('abort', onCallerAbort, { once: true })
+  const requestSignal = requestAbort.signal
+
+  const limit = Math.max(1, Math.min(concurrency, entries.length))
+  const retryable = (error) => ['tracking-network', 'tracking-timeout'].includes(error?.code)
   let next = 0
   let firstError
-  const pending = []
-  let stopped = false
+  let halted = false
+  const pendingEntries = []
   const worker = async () => {
-    while (!stopped && next < entries.length) {
+    // `halted` only stops new entries from being taken after a fatal failure;
+    // requests already in flight finish (unless the caller cancelled, which
+    // aborts them via `requestSignal`) so their verified blobs reach the cache.
+    while (!requestSignal.aborted && !halted && next < entries.length) {
       const entry = entries[next]
       next += 1
       const path = blobPath(blobDir, entry.sha)
       try {
-        if (await cachedBlob(path, entry) !== undefined) continue
+        if (await cachedBlob(path, entry) !== undefined) {
+          credit(entry)
+          report(entry)
+          continue
+        }
+        if (requestSignal.aborted) break
         const url = apiUrl(repository, `git/blobs/${entry.sha}`)
         // Large base64 responses can time out while reading the body. Retry
         // only this immutable blob, never a rate limit or invalid response.
-        const value = await requestJson(fetchGitHub, url, { timeoutMs })
+        const value = await requestJson(fetchGitHub, url, { timeoutMs, signal: requestSignal })
+        if (requestSignal.aborted) break
         if (value === null || typeof value !== 'object' || typeof value.content !== 'string') {
           throw new TrackingError('tracking-invalid-response', `${entry.path}: GitHub did not return a blob`)
         }
@@ -343,25 +498,50 @@ export async function downloadTrackingBlobs(fetchGitHub, repository, entries, bl
           || gitBlobSha(buffer) !== entry.sha) {
           throw new TrackingError('tracking-checksum', `${entry.path}: content does not match its commit checksum`)
         }
-        const temporary = `${path}.${process.pid}.${Date.now()}.tmp`
+        const temporary = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
         await writeFile(temporary, buffer, { mode: 0o600 })
         await rename(temporary, path)
+        credit({ ...entry, size: entry.size ?? buffer.length })
+        report(entry)
       } catch (error) {
-        if (retryNetwork && pending.length < BLOB_CONCURRENCY && ['tracking-network', 'tracking-timeout'].includes(error.code)) {
-          pending.push(entry)
+        if (requestSignal.aborted) continue
+        if (retryNetwork && pendingEntries.length < BLOB_CONCURRENCY && retryable(error)) {
+          // Retried alone after the pass; this worker goes on to the next entry.
+          pendingEntries.push(entry)
           continue
         }
+        // A fatal failure: record it and stop taking new entries; in-flight
+        // requests settle and keep their verified blobs. The worker that hit
+        // the failure leaves the pool instead of pulling another entry.
         firstError ??= error
-        // An exhausted quota would fail every remaining request; stop asking.
-        if (error?.code === 'rate-limited') stopped = true
+        // A 5xx for one immutable object need not invalidate the rest of a
+        // self-update. Finish populating the cache so retry fetches only gaps.
+        if (!callSignal && !retryNetwork && error.code === 'tracking-http' && /HTTP 5\d\d/.test(error.detail)) continue
+        halted = true
+        break
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(BLOB_CONCURRENCY, entries.length) }, worker))
+  try {
+    await Promise.all(Array.from({ length: limit }, worker))
+  } finally {
+    if (callSignal !== undefined) callSignal.removeEventListener('abort', onCallerAbort)
+  }
+  if (callSignal?.aborted) throw abortReason(callSignal.reason)
   if (firstError !== undefined) throw firstError
-  // Do not compete with the other workers for bandwidth on the retry.
-  for (const entry of pending) {
-    await downloadTrackingBlobs(fetchGitHub, repository, [entry], blobDir, timeoutMs * 5)
+  // Do not compete with the other workers for bandwidth on the retry; the
+  // retry uses the original per-request timeout and continues progress from
+  // the bytes verified so far.
+  let beforeRetries = done
+  for (const entry of pendingEntries) {
+    if (callSignal?.aborted) throw abortReason(callSignal.reason)
+    const base = beforeRetries
+    await downloadTrackingBlobs(fetchGitHub, repository, [entry], blobDir, timeoutMs, {
+      ...(callSignal === undefined ? {} : { signal: callSignal }),
+      concurrency: 1,
+      onProgress: (bytes, _total, retriedEntry) => notifyProgress(onProgress, Math.min(total, base + bytes), total, retriedEntry),
+    })
+    beforeRetries += entry.size ?? 0
   }
 }
 

@@ -202,6 +202,10 @@ window.__ModuleLoader__.load({
         reasonInstallerSourceInvalid: 'The Installer package source is not a valid plugin tarball.',
         reasonInstallerSourceMissing: 'The Installer package source does not exist.',
         reasonUnknown: 'The operation failed.',
+        reasonTrackingTimeout: 'GitHub download timed out. Retry to resume.',
+        reasonTrackingNetwork: 'Network error downloading from GitHub.',
+        reasonTrackingHttp: 'GitHub returned an HTTP error.',
+        reasonCancelled: 'Installation cancelled.',
         sourceGit: 'Remote git',
         sourceLocalGit: 'Local git',
         sourceTgz: 'Local archive',
@@ -245,6 +249,18 @@ window.__ModuleLoader__.load({
         restartBatchHint: 'Quit and reopen DeepSeek Harness to apply pending updates. No reinstall needed.',
         reasonRateLimited: 'GitHub rate limit reached. Try again after the time shown.',
         working: 'Working…',
+        progressTitle: 'Install progress',
+        phaseQueued: 'Queued',
+        phaseDownloading: 'Downloading',
+        phasePacking: 'Packing',
+        phaseInstalling: 'Installing',
+        phaseFailed: 'Failed',
+        phaseCancelled: 'Cancelled',
+        phaseDone: 'Done',
+        progressOf: '{done}/{total}',
+        cancelJob: 'Cancel install',
+        cancellingJob: 'Cancelling…',
+        retryJob: 'Retry',
       },
       zh: {
         title: '本地插件安装器',
@@ -439,6 +455,10 @@ window.__ModuleLoader__.load({
         reasonInstallerSourceInvalid: '安装器安装源不是有效的插件包。',
         reasonInstallerSourceMissing: '安装器安装源不存在。',
         reasonUnknown: '操作失败。',
+        reasonTrackingTimeout: 'GitHub 下载超时，重试可继续下载。',
+        reasonTrackingNetwork: '下载 GitHub 文件时网络连接失败。',
+        reasonTrackingHttp: 'GitHub 返回 HTTP 错误。',
+        reasonCancelled: '已取消安装。',
         sourceGit: '远端 git',
         sourceLocalGit: '本地 git',
         sourceTgz: '本地归档',
@@ -482,6 +502,18 @@ window.__ModuleLoader__.load({
         restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
         reasonRateLimited: 'GitHub 限流，请在显示的时间后重试。',
         working: '处理中…',
+        progressTitle: '安装进度',
+        phaseQueued: '排队中',
+        phaseDownloading: '下载中',
+        phasePacking: '打包中',
+        phaseInstalling: '安装中',
+        phaseFailed: '失败',
+        phaseCancelled: '已取消',
+        phaseDone: '已完成',
+        progressOf: '{done}/{total}',
+        cancelJob: '取消安装',
+        cancellingJob: '正在取消…',
+        retryJob: '重试',
       },
     }
 
@@ -546,6 +578,16 @@ window.__ModuleLoader__.load({
       .dki-spinner { flex: none; width: 11px; height: 11px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: dki-spin 700ms linear infinite; }
       @keyframes dki-spin { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion: reduce) { .dki-spinner { animation: none; } }
+      .dki-progress { display: grid; gap: 8px; }
+      .dki-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 8px 10px; }
+      .dki-progress-main { min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .dki-progress-name { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+      .dki-progress-count { font-size: 12px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+      .dki-progress-bar { grid-column: 1 / -1; height: 4px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; }
+      .dki-progress-fill { height: 100%; border-radius: inherit; background: var(--dsw-alias-brand-primary); transition: width 200ms ease; }
+      .dki-progress-error { grid-column: 1 / -1; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-error-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .dki-progress-inline { display: grid; gap: 4px; margin-top: 8px; }
+      .dki-progress-inline .dki-progress-fill { background: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)); }
       .dki-details { margin-top: 8px; font-size: 14px; }
       .dki-details summary { width: fit-content; cursor: pointer; color: var(--dsw-alias-label-secondary); }
       .dki-details dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px 16px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -695,6 +737,78 @@ window.__ModuleLoader__.load({
       return h('span', { className: `dki-badge dki-badge-${meta.tone}` }, tr(meta.key))
     }
 
+    // Server job phases, in the order they appear on a queued install. A job
+    // record is { id, packageName?, repoId?, phase, done, total, cancellable, error? }.
+    const PROGRESS_PHASES = ['queued', 'downloading', 'packing', 'installing', 'failed', 'cancelled']
+    const PHASE_KEYS = {
+      queued: 'phaseQueued',
+      downloading: 'phaseDownloading',
+      packing: 'phasePacking',
+      installing: 'phaseInstalling',
+      failed: 'phaseFailed',
+      cancelled: 'phaseCancelled',
+      done: 'phaseDone',
+    }
+    // Never render a raw server payload; keep the failure reason within one short line.
+    function safeFailureReason(job, tr) {
+      const raw = job?.error?.reason ?? job?.error?.code ?? job?.error
+      const reason = typeof raw === 'string' && raw.length > 0 ? raw : undefined
+      const detail = typeof job?.error?.detail === 'string'
+        ? job.error.detail : typeof job?.detail === 'string' ? job.detail : ''
+      const message = reason === undefined ? tr('reasonUnknown') : reasonLabel(reason, tr) ?? tr('reasonUnknown')
+      const short = detail.replace(/\s+/g, ' ').trim().slice(0, 300)
+      return short.length > 0 ? `${message} — ${short}` : message
+    }
+
+    function progressFraction(job) {
+      const done = Number.isFinite(job?.done) && job.done > 0 ? job.done : 0
+      const total = Number.isFinite(job?.total) && job.total > 0 ? job.total : 0
+      if (total > 0 && done > total) return { done: total, total }
+      return { done, total }
+    }
+
+    function ProgressPanel({ jobs, tr, cancelling, onCancel }) {
+      const list = Array.isArray(jobs) ? jobs : []
+      if (list.length === 0) return null
+      const order = (phase) => {
+        const index = PROGRESS_PHASES.indexOf(phase)
+        return index === -1 ? PROGRESS_PHASES.length : index
+      }
+      const sorted = [...list].sort((a, b) => order(jobPhase(a)) - order(jobPhase(b)))
+      return h('section', { className: 'dki-panel', 'aria-label': tr('progressTitle') },
+        h('div', { className: 'dki-panel-head' },
+          h('h2', null, tr('progressTitle')),
+          h('span', { className: 'dki-section-count' }, `· ${sorted.length}`)),
+        h('div', { className: 'dki-progress', role: 'list' },
+          sorted.map((job, index) => {
+            const key = typeof job?.id === 'string' && job.id.length > 0 ? job.id : `job-${index}`
+            const phase = jobPhase(job)
+            const { done, total } = progressFraction(job)
+            const cancellable = job?.cancellable === true && phase !== 'failed' && phase !== 'cancelled' && phase !== 'done'
+            const cancellingThis = cancelling instanceof Set && cancelling.has(key)
+            return h('div', { key, className: 'dki-progress-row', role: 'listitem', 'data-phase': phase },
+              h('div', { className: 'dki-progress-main' },
+                h('span', { className: 'dki-progress-name' }, jobName(job, key)),
+                h('span', { className: `dki-badge dki-badge-${phase === 'failed' ? 'danger' : phase === 'cancelled' || phase === 'done' ? 'muted' : 'update'}` },
+                  phase !== 'failed' && phase !== 'cancelled' && phase !== 'done'
+                    ? h('span', { className: 'dki-spinner', 'aria-hidden': 'true' }) : null,
+                  jobLabel(job, tr))),
+              cancellable
+                ? h('button', {
+                  type: 'button', className: 'dki-btn dki-btn-ghost',
+                  disabled: cancellingThis, onClick: () => onCancel?.(key),
+                }, cancellingThis ? tr('cancellingJob') : tr('cancelJob'))
+                : null,
+              (phase === 'downloading' || phase === 'done') && total > 0
+                ? h('div', { className: 'dki-progress-bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': done },
+                  h('div', { className: 'dki-progress-fill', style: { width: `${100 * done / total}%` } }))
+                : null,
+              phase === 'failed'
+                ? h('div', { className: 'dki-progress-error', role: 'alert' }, safeFailureReason(job, tr))
+                : null)
+          })))
+    }
+
     function BatchStatus({ result, running, tr, reasonText }) {
       if (running) return h('div', { role: 'status', className: 'dki-notice dki-notice-info' }, tr('batchRunning'))
       if (result === null) return null
@@ -748,6 +862,8 @@ window.__ModuleLoader__.load({
       reasonText,
       busy,
       updatingAll,
+      job,
+      onRetryJob,
       onInstall,
       onUninstall,
       onRemove,
@@ -874,18 +990,22 @@ window.__ModuleLoader__.load({
             version ? h('span', { className: 'dki-version' }, `v${version}`) : null,
             installed && repo.packageVersion && repo.packageVersion !== version
               ? h('span', { className: 'dki-version' }, `${tr('sourceVersion')} v${repo.packageVersion}`) : null,
-            h('span', { className: `dki-badge dki-badge-${meta.tone}${busy ? ' dki-badge-busy' : ''}`, role: busy ? 'status' : undefined },
-              busy ? h('span', { className: 'dki-spinner', 'aria-hidden': 'true' }) : null,
-              tr(statusKey)),
+            job !== undefined && job !== null
+              ? h(RepoJobBadge, { job, tr })
+              : h('span', { className: `dki-badge dki-badge-${meta.tone}${busy ? ' dki-badge-busy' : ''}`, role: busy ? 'status' : undefined },
+                busy ? h('span', { className: 'dki-spinner', 'aria-hidden': 'true' }) : null,
+                tr(statusKey)),
             h('span', { className: 'dki-badge dki-badge-method', title: tr(method.hint) },
               h('span', { className: `dki-method-dot dki-method-dot-${method.dot}`, 'aria-hidden': 'true' }),
               tr(method.key))),
           h('button', {
             type: 'button',
             className: restartPending && !hasUpdate ? 'dki-btn' : 'dki-btn dki-btn-primary',
-            disabled: busy || updatingAll || !canInstall,
+            disabled: busy || updatingAll || !canInstall || (job !== undefined && job !== null && jobPhase(job) !== 'failed' && jobPhase(job) !== 'cancelled'),
             onClick: onInstall,
           }, installLabel)),
+        job !== undefined && job !== null
+          ? h(RepoProgress, { job, tr, onRetry: onRetryJob }) : null,
         notes.length > 0 ? h('div', null, notes) : null,
         h('details', { className: 'dki-details' },
           h('summary', null, tr('details')),
@@ -902,6 +1022,53 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button', className: 'dki-btn', disabled: busy || updatingAll, onClick: onRemove,
             }, tr('remove')))))
+    }
+
+    function jobPhase(job) {
+      return PHASE_KEYS[job?.phase] === undefined ? 'queued' : job.phase
+    }
+
+    function jobLabel(job, tr) {
+      const phase = jobPhase(job)
+      const { done, total } = progressFraction(job)
+      const running = phase === 'downloading' || phase === 'packing' || phase === 'installing'
+      const count = running && total > 0
+        ? ' ' + tr('progressOf').replace('{done}', String(done)).replace('{total}', String(total)) : ''
+      return tr(PHASE_KEYS[phase]) + count
+    }
+
+    function jobName(job, key) {
+      return typeof job?.packageName === 'string' && job.packageName.length > 0 ? job.packageName
+        : typeof job?.name === 'string' && job.name.length > 0 ? job.name : key
+    }
+
+    function countTextOf(job, phase, tr) {
+      if (phase !== 'downloading' && phase !== 'packing' && phase !== 'installing') return undefined
+      const { done, total } = progressFraction(job)
+      if (total <= 0) return undefined
+      return tr('progressOf').replace('{done}', String(done)).replace('{total}', String(total))
+    }
+
+    function RepoJobBadge({ job, tr }) {
+      const phase = jobPhase(job)
+      const tone = phase === 'failed' ? 'danger' : phase === 'cancelled' || phase === 'done' ? 'muted' : 'update'
+      return h('span', { className: `dki-badge dki-badge-${tone}`, role: phase === 'failed' ? 'alert' : 'status' },
+        phase !== 'failed' && phase !== 'cancelled' && phase !== 'done'
+          ? h('span', { className: 'dki-spinner', 'aria-hidden': 'true' }) : null,
+        jobLabel(job, tr))
+    }
+
+    // Inline status for the job that belongs on this card's repository. The
+    // progress panel above the list owns cancellation; a failed job can be
+    // retried once from its own card.
+    function RepoProgress({ job, tr, onRetry }) {
+      const phase = jobPhase(job)
+      if (phase !== 'failed') return null
+      return h('div', { className: 'dki-note dki-progress-inline dki-note-error', 'data-phase': phase },
+        h('div', { className: 'dki-progress-error', role: 'alert' }, safeFailureReason(job, tr)),
+        typeof onRetry === 'function'
+          ? h('button', { type: 'button', className: 'dki-btn', onClick: () => onRetry(job) }, tr('retryJob'))
+          : null)
     }
 
     function ConfirmDialog({ tr, state, onCancel, onConfirm }) {
@@ -957,11 +1124,15 @@ window.__ModuleLoader__.load({
       const [savingSettings, setSavingSettings] = useState(false)
       const [confirm, setConfirm] = useState(null)
       const [batchResult, setBatchResult] = useState(null)
+      const [jobs, setJobs] = useState(() => [])
+      const [cancellingJobs, setCancellingJobs] = useState(() => new Set())
+      const pollSeq = useRef(0)
 
       const checkingRef = useRef(false)
       const updatingInstallerRef = useRef(false)
       const updatingAllRef = useRef(false)
       const busyIdsRef = useRef(busyIds)
+      const cancellingRef = useRef(cancellingJobs)
       const busyRef = useRef(null)
       const autoStarted = useRef(false)
       const lastAutoCheckAt = useRef(0)
@@ -977,6 +1148,8 @@ window.__ModuleLoader__.load({
       useEffect(() => () => {
         if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
       }, [])
+
+
 
       const post = useCallback(async (name, body) => {
         let response
@@ -999,6 +1172,52 @@ window.__ModuleLoader__.load({
         error.detail = detail
         throw error
       }, [tr])
+
+      // Live install progress. The Host exposes post('progress', {}) -> { jobs },
+      // each job { id, phase, done, total, cancellable, error }. Poll while the
+      // page is open (the server keeps jobs across page reopen); on unmount only
+      // ignore late responses so a reopen resumes from fresh state. The first
+      // poll waits one interval so it never competes with the initial list
+      // request when the panel opens.
+      const PROGRESS_POLL_MS = 1000
+      useEffect(() => {
+        let stopped = false
+        let timer = null
+        // Start a fresh sequence so a poll from the previous panel instance
+        // (a reopen) can never overwrite this one.
+        pollSeq.current += 1
+        const schedule = (ms) => {
+          if (stopped) return
+          timer = setTimeout(() => { void poll() }, ms)
+        }
+        const poll = async () => {
+          const seq = ++pollSeq.current
+          // A response that arrives after unmount (or a reopen) must not touch state.
+          try {
+            const result = await post('progress', {})
+            if (stopped || seq !== pollSeq.current) return
+            const next = Array.isArray(result.jobs) ? result.jobs : []
+            setJobs(next)
+            // Drop cancel markers for jobs the server no longer reports.
+            const ids = new Set(next.map((job) => job?.id))
+            setCancellingJobs((current) => {
+              if (![...current].some((id) => !ids.has(id))) return current
+              const pruned = new Set([...current].filter((id) => ids.has(id)))
+              cancellingRef.current = pruned
+              return pruned
+            })
+          } catch {
+            // Transient failures keep the last known progress.
+          } finally {
+            if (!stopped && seq === pollSeq.current) schedule(PROGRESS_POLL_MS)
+          }
+        }
+        schedule(PROGRESS_POLL_MS)
+        return () => {
+          stopped = true
+          if (timer !== null) clearTimeout(timer)
+        }
+      }, [post])
 
       const fetchList = useCallback(async () => {
         const id = ++cache.sequence
@@ -1036,6 +1255,16 @@ window.__ModuleLoader__.load({
       }, [cache, fetchList])
 
       const repos = Array.isArray(data?.repos) ? data.repos : []
+      const visibleJobs = jobs
+      const jobByRepoId = new Map()
+      for (const job of jobs) {
+        if (typeof job?.repoId === 'string' && job.repoId.length > 0) jobByRepoId.set(job.repoId, job)
+      }
+      const jobByPackage = new Map()
+      for (const job of jobs) {
+        if (typeof job?.packageName === 'string' && job.packageName.length > 0) jobByPackage.set(job.packageName, job)
+      }
+      const jobForRepo = (repo) => jobByRepoId.get(repo.id) ?? jobByPackage.get(repo.packageName)
       const hasRegisteredRepos = repos.length > 0
       const reasonText = useCallback((value) => {
         const reason = typeof value === 'string' ? value : value?.error
@@ -1244,6 +1473,26 @@ window.__ModuleLoader__.load({
         } finally { endBusy(repo.id) }
       }
 
+      const cancelJob = useCallback(async (idOrJob) => {
+        const id = typeof idOrJob === 'string' ? idOrJob : idOrJob?.id
+        if (typeof id !== 'string' || id.length === 0 || cancellingRef.current.has(id)) return
+        const next = new Set(cancellingRef.current)
+        next.add(id)
+        cancellingRef.current = next
+        setCancellingJobs(next)
+        try {
+          await post('cancel', { id })
+        } catch (error) {
+          notify(error instanceof Error ? error.message : String(error), 'error')
+          const revert = new Set(cancellingRef.current)
+          revert.delete(id)
+          cancellingRef.current = revert
+          setCancellingJobs(revert)
+        }
+        // The next poll reflects the server's cancelled or still-running state;
+        // leave the button disabled until then to block a duplicate cancel.
+      }, [notify, post])
+
       const install = useCallback(async (repo, replaceDevelopmentLink) => {
         if (updatingInstallerRef.current || updatingAllRef.current) return
         if (!beginBusy(repo.id)) return
@@ -1354,6 +1603,19 @@ window.__ModuleLoader__.load({
           run: () => install(repo, developmentLink),
         })
       }, [install, tr])
+
+      // Single retry: a failed job is retried once, from the row the user
+      // clicked; a running job for that repository blocks a second attempt.
+      const retryJob = useCallback((job) => {
+        if (job?.phase !== 'failed' || busyIdsRef.current.has(job.repoId)) return
+        const repo = repos.find((entry) => (typeof job.repoId === 'string' && entry.id === job.repoId))
+          ?? repos.find((entry) => typeof job.packageName === 'string' && entry.packageName === job.packageName)
+        if (repo === undefined || busyIdsRef.current.has(repo.id)) return
+        // A failed job may have been superseded by another attempt.
+        const current = jobForRepo(repo)
+        if (current !== undefined && current.phase !== 'failed' && current.phase !== 'cancelled') return
+        requestInstall(repo)
+      }, [repos, requestInstall])
 
       const requestUninstall = useCallback((repo) => {
         setConfirm({
@@ -1501,6 +1763,10 @@ window.__ModuleLoader__.load({
           data && pageError !== null
             ? h('div', { className: 'dki-note dki-note-error', role: 'alert' }, tr('loadFailed'), ' ', pageError)
             : null,
+          h(ProgressPanel, {
+            jobs: visibleJobs, tr, cancelling: cancellingJobs,
+            onCancel: (id) => { void cancelJob(id) },
+          }),
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
           notice !== null
             ? h('div', { role: 'status', className: `dki-notice dki-notice-${notice.tone}` }, notice.text)
@@ -1744,6 +2010,8 @@ window.__ModuleLoader__.load({
                     reasonText,
                     busy: busyIds.has(repo.id),
                     updatingAll: mutationsBlocked,
+                    job: jobForRepo(repo),
+                    onRetryJob: retryJob,
                     onInstall: () => requestInstall(repo),
                     onUninstall: () => requestUninstall(repo),
                     onRemove: () => requestRemove(repo),
