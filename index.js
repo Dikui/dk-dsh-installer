@@ -34,6 +34,7 @@ export function apply(ctx) {
     list: (operations) => operations.list(),
     progress: (operations) => operations.progress(),
     cancel: (operations, body) => operations.cancel(body.id),
+    dismiss: (operations, body) => operations.dismiss(body.id, body.resultId),
     register: (operations, body) => operations.register({
       url: body.url,
       path: body.path,

@@ -13,6 +13,28 @@ async function setup(t, commit, intercept) {
 }
 const prebuilt = { scripts: { prepack: 'exit 42' }, exports: { '.': './index.js', './client': './lib/client.js' } }
 
+// Regression: the progress panel retained a failed install after repository removal.
+test('removing a repository clears its failed install', async t => {
+  const { ops } = await setup(t, trackingCommit({ version: '0.0.25', manifestPatch: prebuilt }))
+  await assert.rejects(ops.install('nav'), { code: 'missing-runtime-entry' })
+  assert.equal(ops.progress().jobs[0].phase, 'failed')
+  await ops.remove('nav')
+  assert.deepEqual(ops.progress().jobs, [])
+})
+
+test('dismiss clears only the selected result, never a retry', async t => {
+  const { ops, f } = await setup(t, trackingCommit({ version: '0.0.25', manifestPatch: prebuilt }))
+  await assert.rejects(ops.install('nav'), { code: 'missing-runtime-entry' })
+  const [first] = ops.progress().jobs
+  const retry = ops.install('nav')
+  assert.equal(ops.dismiss('nav', first.resultId).dismissed, false)
+  await assert.rejects(retry, { code: 'missing-runtime-entry' })
+  assert.equal(ops.dismiss('nav', first.resultId).dismissed, false)
+  assert.equal(ops.dismiss('nav', ops.progress().jobs[0].resultId).dismissed, true)
+  assert.deepEqual(ops.progress().jobs, [])
+  assert.ok(f.store.find('nav'))
+})
+
 test('a rejected manager install retains redacted diagnostics until retry succeeds', async t => {
   const { f, ops } = await setup(t, trackingCommit({ version: '0.0.29' }))
   const install = f.manager.installBundle

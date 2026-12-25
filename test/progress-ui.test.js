@@ -27,14 +27,19 @@ async function renderPanel(t, { repos = [], locale = 'en', jobs = [] } = {}) {
   const fetch = async (url, options) => {
     const route = url.split('/').pop()
     const body = JSON.parse(options.body)
+    const snapshot = pageJobs
     const gate = gates.get(route)
     if (gate !== undefined) { gates.delete(route); await gate.promise }
     requests.push({ route, body })
     if (route === 'list') {
       return Response.json({ ok: true, installer: { version: '1.2.3' }, repos: pageRepos, settings: { autoCheckMinutes: 0 } })
     }
-    if (route === 'progress') return Response.json({ ok: true, jobs: pageJobs })
+    if (route === 'progress') return Response.json({ ok: true, jobs: snapshot })
     if (route === 'cancel') return Response.json({ ok: true })
+    if (route === 'dismiss') {
+      pageJobs = pageJobs.filter(job => job.resultId !== body.resultId)
+      return Response.json({ ok: true, dismissed: true })
+    }
     if (route === 'install') return Response.json({ ok: true, result: { application: 'applied' } })
     return Response.json({ ok: false, reason: 'operation-error' }, { status: 400 })
   }
@@ -87,6 +92,23 @@ function text(node) {
   if (node.props?.['aria-hidden'] === 'true') return ''
   return node.children.map(text).filter(Boolean).join(' ')
 }
+
+// Regression: an orphan failure had no repository card and no way to close it.
+test('closing the last orphan failure hides progress across polls', async t => {
+  const panel = await renderPanel(t, { jobs: [{ id: 'gone', resultId: 'r1', phase: 'failed', packageName: 'demo' }] })
+  const close = panel.button('×')
+  assert.equal(close.props['aria-label'], 'Dismiss install result: demo')
+  const stale = Promise.withResolvers()
+  panel.gates.set('progress', stale)
+  await panel.poll()
+  await act(async () => close.props.onClick())
+  assert.deepEqual(panel.requests.at(-1), { route: 'dismiss', body: { id: 'gone', resultId: 'r1' } })
+  stale.resolve()
+  await panel.settle()
+  assert.doesNotMatch(text(panel.view.root), /Install progress/)
+  await panel.poll()
+  assert.doesNotMatch(text(panel.view.root), /Install progress/)
+})
 
 test('progress poll posts {} and shows every phase with done/total', async (t) => {
   const panel = await renderPanel(t, {

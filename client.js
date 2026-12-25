@@ -260,6 +260,7 @@ window.__ModuleLoader__.load({
         phaseDone: 'Done',
         progressOf: '{done}/{total}',
         cancelJob: 'Cancel install',
+        dismissJob: 'Dismiss install result',
         cancellingJob: 'Cancelling…',
         retryJob: 'Retry',
       },
@@ -514,6 +515,7 @@ window.__ModuleLoader__.load({
         phaseDone: '已完成',
         progressOf: '{done}/{total}',
         cancelJob: '取消安装',
+        dismissJob: '关闭安装结果',
         cancellingJob: '正在取消…',
         retryJob: '重试',
       },
@@ -769,7 +771,7 @@ window.__ModuleLoader__.load({
       return { done, total }
     }
 
-    function ProgressPanel({ jobs, tr, cancelling, onCancel }) {
+    function ProgressPanel({ jobs, tr, cancelling, onCancel, onDismiss }) {
       const list = Array.isArray(jobs) ? jobs : []
       if (list.length === 0) return null
       const order = (phase) => {
@@ -788,6 +790,7 @@ window.__ModuleLoader__.load({
             const { done, total } = progressFraction(job)
             const cancellable = job?.cancellable === true && phase !== 'failed' && phase !== 'cancelled' && phase !== 'done'
             const cancellingThis = cancelling instanceof Set && cancelling.has(key)
+            const dismissLabel = `${tr('dismissJob')}: ${jobName(job, key)}`
             return h('div', { key, className: 'dki-progress-row', role: 'listitem', 'data-phase': phase },
               h('div', { className: 'dki-progress-main' },
                 h('span', { className: 'dki-progress-name' }, jobName(job, key)),
@@ -800,7 +803,12 @@ window.__ModuleLoader__.load({
                   type: 'button', className: 'dki-btn dki-btn-ghost',
                   disabled: cancellingThis, onClick: () => onCancel?.(key),
                 }, cancellingThis ? tr('cancellingJob') : tr('cancelJob'))
-                : null,
+                : (phase === 'failed' || phase === 'cancelled') && job.resultId
+                  ? h('button', {
+                    type: 'button', className: 'dki-btn dki-btn-ghost', title: dismissLabel,
+                    'aria-label': dismissLabel, onClick: () => onDismiss(job),
+                  }, '×')
+                  : null,
               (phase === 'downloading' || phase === 'done') && total > 0
                 ? h('div', { className: 'dki-progress-bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': done },
                   h('div', { className: 'dki-progress-fill', style: { width: `${100 * done / total}%` } }))
@@ -1215,7 +1223,7 @@ window.__ModuleLoader__.load({
           } catch {
             // Transient failures keep the last known progress.
           } finally {
-            if (!stopped && seq === pollSeq.current) schedule(PROGRESS_POLL_MS)
+            if (!stopped) schedule(PROGRESS_POLL_MS)
           }
         }
         schedule(PROGRESS_POLL_MS)
@@ -1478,6 +1486,17 @@ window.__ModuleLoader__.load({
           notify(error.message, 'error')
         } finally { endBusy(repo.id) }
       }
+
+      const dismissJob = useCallback(async ({ id, resultId }) => {
+        try {
+          const result = await post('dismiss', { id, resultId })
+          if (!result.dismissed) return // The next poll reconciles a newer retry.
+          ++pollSeq.current // Ignore an older progress response still in flight.
+          setJobs(current => current.filter(job => job.resultId !== resultId))
+        } catch (error) {
+          notify(error instanceof Error ? error.message : String(error), 'error')
+        }
+      }, [notify, post])
 
       const cancelJob = useCallback(async (idOrJob) => {
         const id = typeof idOrJob === 'string' ? idOrJob : idOrJob?.id
@@ -1772,6 +1791,7 @@ window.__ModuleLoader__.load({
           h(ProgressPanel, {
             jobs: visibleJobs, tr, cancelling: cancellingJobs,
             onCancel: (id) => { void cancelJob(id) },
+            onDismiss: dismissJob,
           }),
           h(BatchStatus, { result: batchResult, running: updatingAll, tr, reasonText }),
           notice !== null

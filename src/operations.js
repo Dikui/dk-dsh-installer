@@ -1941,16 +1941,23 @@ export function createOperations(ctx, store, {
         const detail = diagnosticDetail(failure.detail)
         if (detail) job.detail = detail
       }
-      Object.assign(job, { phase: signal.aborted ? 'cancelled' : 'failed', cancellable: false,
+      Object.assign(job, { phase: signal.aborted ? 'cancelled' : 'failed', cancellable: false, resultId: randomUUID(),
         error: failure instanceof OperationError ? failure.code : 'operation-error' })
       throw failure
     } finally {
       delete job.controller
+      // Removal can race a remote download.
+      if (jobs.get(id) === job && !store.find(id)) jobs.delete(id)
     }
   }
 
   const operations = {
     progress: () => ({ jobs: Array.from(jobs.values(), ({ controller, ...status }) => status) }),
+    dismiss(id, resultId) {
+      // A stale click must not clear a newer retry or its diagnostic.
+      if (!resultId || jobs.get(id)?.resultId !== resultId) return { dismissed: false }
+      return { dismissed: jobs.delete(id) }
+    },
     cancel(id) {
       const job = jobs.get(id)
       if (!job?.cancellable) return { cancelled: false }
@@ -2093,6 +2100,7 @@ export function createOperations(ctx, store, {
     async remove(id) {
       if (typeof id !== 'string' || id.length === 0) throw new OperationError('invalid-request', 'id is required')
       if (!(await store.remove(id))) throw new OperationError('not-found', id)
+      if (!jobs.get(id)?.controller) jobs.delete(id)
       return { removed: id }
     },
 

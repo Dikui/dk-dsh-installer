@@ -245,6 +245,7 @@
   "phaseDone": "Done",
   "progressOf": "{done}/{total}",
   "cancelJob": "Cancel install",
+  "dismissJob": "Dismiss install result",
   "cancellingJob": "Cancelling…",
   "retryJob": "Retry"
 }

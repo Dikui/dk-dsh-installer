@@ -245,6 +245,7 @@
   "phaseDone": "已完成",
   "progressOf": "{done}/{total}",
   "cancelJob": "取消安装",
+  "dismissJob": "关闭安装结果",
   "cancellingJob": "正在取消…",
   "retryJob": "重试"
 }
