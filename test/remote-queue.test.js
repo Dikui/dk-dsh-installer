@@ -35,6 +35,27 @@ test('a rejected manager install retains redacted diagnostics until retry succee
   assert.deepEqual(ops.progress().jobs, [])
 })
 
+test('remote update shows the enable diagnostic and restoration, not successful pnpm output', async t => {
+  const { f, ops, server } = await setup(t, trackingCommit({ version: '0.0.28' }))
+  await ops.install('nav')
+  const previous = f.store.find('nav').lastInstall
+  server.setCommit(trackingCommit({ version: '0.0.29' }))
+  const install = f.manager.installBundle
+  f.manager.installBundle = async (spec, options) => {
+    const result = await install.call(f.manager, spec, options)
+    if (spec === `file:${previous.tarball}`) return result
+    return { changed: true, application: 'failed', stage: 'enable',
+      error: { code: 'operation-error', diagnostic: 'Host entry failed\ntoken=fake', detail: 'legacy' },
+      packageResult: { exitCode: 0, output: 'Progress: resolved 209\nDone' } }
+  }
+  await assert.rejects(ops.install('nav'), { code: 'install-failed' })
+  const [job] = ops.progress().jobs
+  assert.match(job.detail, /enable.*operation-error: Host entry failed/)
+  assert.match(job.detail, /restored 0\.0\.28/)
+  assert.doesNotMatch(job.detail, /fake|Progress|legacy/)
+  assert.equal(f.calls.at(-1).spec, `file:${previous.tarball}`)
+})
+
 test('prebuilt snapshot installs without executing prepack; missing client never reaches the manager', async t => {
   const { f, ops, server } = await setup(t, trackingCommit({ version: '0.0.25', manifestPatch: prebuilt }))
   await assert.rejects(ops.install('nav'), { code: 'missing-runtime-entry' })

@@ -1677,8 +1677,7 @@ export function createOperations(ctx, store, {
     if (failure !== undefined) {
       detail = String(failure?.message ?? failure).slice(-6000)
     } else if (rejectedByManager(result)) {
-      detail = String(result?.error?.detail ?? result?.error?.code ?? result?.packageResult?.output
-        ?? result?.restartReason ?? 'the plugin manager rejected the installation').slice(-6000)
+      detail = managerFailureDetail(result)
       application ??= 'failed'
     } else if (!saved) {
       detail = 'the plugin manager reported success, but the new package is not saved in the profile'
@@ -2478,7 +2477,7 @@ export function createOperations(ctx, store, {
             if (failure === error) throw error
             note = `restore failed: ${failure.detail ?? failure.message ?? failure}`
           }
-          throw new OperationError(error.code ?? 'install-failed', `${error.detail ?? error.message}; ${note}`)
+          throw new OperationError(error.code ?? 'install-failed', `${error.detail ?? error.message}\n${note}`)
         }
 
         // Never hot-mount over a replacement or when removal itself is pending a restart.
@@ -2684,6 +2683,18 @@ function rejectedByManager(result) {
   return result == null || result.application === 'failed' || result.application === 'cancelled' || result.error !== undefined
 }
 
+function managerFailureDetail(result, action = 'installation') {
+  const { error, stage, packageResult, restartReason } = result ?? {}
+  // A successful pnpm run can precede a failed profile reload. Its progress
+  // output is not the reason the manager rejected activation.
+  const reason = [error?.diagnostic, error?.detail, error?.message, error,
+    packageResult?.exitCode === 0 ? undefined : packageResult?.output, restartReason]
+    .find(value => typeof value === 'string' && value.trim())
+  const code = typeof error?.code === 'string' && error.code !== reason && error.code
+  const message = [code, reason].filter(Boolean).join(': ') || `the plugin manager rejected the ${action}`
+  return diagnosticDetail(stage ? `[${stage}] ${message}` : message)
+}
+
 async function removePackage(manager, name, switching = true) {
   let result
   try {
@@ -2693,7 +2704,7 @@ async function removePackage(manager, name, switching = true) {
   }
   if (rejectedByManager(result)) {
     const reason = switching && result?.error?.code === 'stop-profile' ? 'switch-stop-profile' : 'uninstall-failed'
-    throw new OperationError(reason, String(result?.error?.detail ?? result?.error?.code ?? 'the plugin manager rejected the removal'))
+    throw new OperationError(reason, managerFailureDetail(result, 'removal'))
   }
   return result
 }
@@ -2709,12 +2720,8 @@ async function installPackage(manager, packed, batch) {
     throw commandOrInstallFailure(error, 'install-failed')
   }
   if (rejectedByManager(result)) {
-    const reason = [result?.error?.detail, result?.error?.message, result?.error, result?.packageResult?.output,
-      result?.restartReason].find(value => typeof value === 'string' && value.trim())
-    const code = result?.error?.code
-    const detail = [typeof code === 'string' && code !== reason && code, reason].filter(Boolean).join(': ')
-      || 'the plugin manager rejected the installation'
-    throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', diagnosticDetail(detail))
+    const detail = managerFailureDetail(result)
+    throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', detail)
   }
   return result
 }
