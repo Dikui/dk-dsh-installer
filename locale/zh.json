@@ -228,6 +228,7 @@
   "buildCommand": "构建命令",
   "reinstall": "重新安装",
   "details": "详情与管理",
+  "failureDetails": "错误详情",
   "update": "更新",
   "lastRestart": "当时需要重启",
   "installedPending": "已安装。完全退出 DeepSeek Harness 再打开即可生效，无需重装。",

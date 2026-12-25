@@ -13,6 +13,28 @@ async function setup(t, commit, intercept) {
 }
 const prebuilt = { scripts: { prepack: 'exit 42' }, exports: { '.': './index.js', './client': './lib/client.js' } }
 
+test('a rejected manager install retains redacted diagnostics until retry succeeds', async t => {
+  const { f, ops } = await setup(t, trackingCommit({ version: '0.0.29' }))
+  const install = f.manager.installBundle
+  const url = new URL('https://example.org/pkg')
+  url.username = 'user'
+  url.password = 'fake'
+  url.searchParams.set('token', 'fake')
+  f.manager.installBundle = async () => ({ application: 'failed', error: {
+    code: 'activation', detail: ['Missing export ./policy', url.href, 'Authorization: Bearer fake',
+      '_authToken=fake', 'x'.repeat(400) + ' end'].join('\n'),
+  } })
+  await assert.rejects(ops.install('nav'), { code: 'install-failed' })
+  const [job] = ops.progress().jobs
+  assert.equal(job.error, 'install-failed')
+  assert.match(job.detail, /activation: Missing export .*policy/)
+  assert.match(job.detail, / end$/)
+  assert.doesNotMatch(JSON.stringify(job), /fake/)
+  f.manager.installBundle = install
+  await ops.install('nav')
+  assert.deepEqual(ops.progress().jobs, [])
+})
+
 test('prebuilt snapshot installs without executing prepack; missing client never reaches the manager', async t => {
   const { f, ops, server } = await setup(t, trackingCommit({ version: '0.0.25', manifestPatch: prebuilt }))
   await assert.rejects(ops.install('nav'), { code: 'missing-runtime-entry' })

@@ -244,6 +244,7 @@ window.__ModuleLoader__.load({
         reinstall: 'Reinstall',
         update: 'Update',
         details: 'Details and actions',
+        failureDetails: 'Error details',
         lastRestart: 'Restart was required',
         installedPending: 'Installed. Quit and reopen DeepSeek Harness to apply the change. No reinstall needed.',
         restartBatchHint: 'Quit and reopen DeepSeek Harness to apply pending updates. No reinstall needed.',
@@ -497,6 +498,7 @@ window.__ModuleLoader__.load({
         reinstall: '重新安装',
         update: '更新',
         details: '详情与管理',
+        failureDetails: '错误详情',
         lastRestart: '当时需要重启',
         installedPending: '已安装。完全退出 DeepSeek Harness 再打开即可生效，无需重装。',
         restartBatchHint: '完全退出 DeepSeek Harness 再打开即可应用待生效的更新，无需重装。',
@@ -1066,6 +1068,10 @@ window.__ModuleLoader__.load({
       if (phase !== 'failed') return null
       return h('div', { className: 'dki-note dki-progress-inline dki-note-error', 'data-phase': phase },
         h('div', { className: 'dki-progress-error', role: 'alert' }, safeFailureReason(job, tr)),
+        typeof job.detail === 'string' && job.detail.length > 300
+          ? h('details', null, h('summary', null, tr('failureDetails')),
+            h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '18rem', overflow: 'auto' } }, job.detail))
+          : null,
         typeof onRetry === 'function'
           ? h('button', { type: 'button', className: 'dki-btn', onClick: () => onRetry(job) }, tr('retryJob'))
           : null)

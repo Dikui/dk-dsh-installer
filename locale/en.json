@@ -228,6 +228,7 @@
   "buildCommand": "Build command",
   "reinstall": "Reinstall",
   "details": "Details and actions",
+  "failureDetails": "Error details",
   "update": "Update",
   "lastRestart": "Restart was required",
   "installedPending": "Installed. Quit and reopen DeepSeek Harness to apply the change. No reinstall needed.",

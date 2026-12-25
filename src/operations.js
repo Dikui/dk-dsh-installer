@@ -150,6 +150,18 @@ export class OperationError extends Error {
   }
 }
 
+// Progress is shared across panels. Never publish raw command output or an exception object.
+function diagnosticDetail(value) {
+  if (typeof value !== 'string') return undefined
+  const text = value.replace(/\x1b\[[0-9;]*m/g, '')
+    .replace(/(https?:\/\/)[^\s/]+@/gi, '$1[redacted]@')
+    .replace(/(https?:\/\/[^\s?#]+)[?#]\S+/gi, '$1?[redacted]')
+    .replace(/((?:authorization|cookie|_?auth(?:token)?|token|password|secret|api[_-]?key)["']?\s*[:=]\s*)[^\r\n]+/gi, '$1[redacted]')
+    .replace(/\b(?:bearer\s+\S+|gh[pousr]_\w+|github_pat_\w+|npm_\w{20,})/gi, '[redacted]')
+    .trim()
+  return text.length > 6000 ? `${text.slice(0, 2000)}\n…\n${text.slice(-3997)}` : text || undefined
+}
+
 function githubRemote(url) {
   const normalized = scanRegistrationUrl(url)?.replace(/^https:\/\/github\.com:443\//i, 'https://github.com/')
   if (!/^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/?#]+\/?$/i.test(normalized)) return undefined
@@ -1926,6 +1938,10 @@ export function createOperations(ctx, store, {
       return result
     } catch (error) {
       const failure = signal.aborted ? signal.reason : error
+      if (!signal.aborted && failure instanceof OperationError) {
+        const detail = diagnosticDetail(failure.detail)
+        if (detail) job.detail = detail
+      }
       Object.assign(job, { phase: signal.aborted ? 'cancelled' : 'failed', cancellable: false,
         error: failure instanceof OperationError ? failure.code : 'operation-error' })
       throw failure
@@ -2660,7 +2676,7 @@ export function createOperations(ctx, store, {
  * @returns {OperationError} Failure.
  */
 function commandOrInstallFailure(error, fallback) {
-  const detail = String(error instanceof Error ? error.message : error).slice(-6000)
+  const detail = diagnosticDetail(String(error instanceof Error ? error.message : error))
   return new OperationError(isCertificateFailure(error) ? CERTIFICATE_REASON : fallback, detail)
 }
 
@@ -2693,9 +2709,12 @@ async function installPackage(manager, packed, batch) {
     throw commandOrInstallFailure(error, 'install-failed')
   }
   if (rejectedByManager(result)) {
-    const detail = result?.error?.detail ?? result?.error?.code ?? result?.packageResult?.output
-      ?? result?.restartReason ?? 'the plugin manager rejected the installation'
-    throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', String(detail).slice(-6000))
+    const reason = [result?.error?.detail, result?.error?.message, result?.error, result?.packageResult?.output,
+      result?.restartReason].find(value => typeof value === 'string' && value.trim())
+    const code = result?.error?.code
+    const detail = [typeof code === 'string' && code !== reason && code, reason].filter(Boolean).join(': ')
+      || 'the plugin manager rejected the installation'
+    throw new OperationError(isCertificateFailure(detail) ? CERTIFICATE_REASON : 'install-failed', diagnosticDetail(detail))
   }
   return result
 }

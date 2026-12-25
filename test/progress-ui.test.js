@@ -214,6 +214,17 @@ test('cancelled job leaves the normal Update action available on its card', asyn
   assert.deepEqual(installs[0].body, { id: 'demo' })
 })
 
+test('failed install card includes the diagnostic tail in a collapsed disclosure', async t => {
+  const panel = await renderPanel(t, { repos: [REPO], jobs: [{
+    id: 'demo', repoId: 'demo', packageName: 'dk-dsh-demo', phase: 'failed',
+    error: 'install-failed', detail: `Missing export\n${'x'.repeat(400)}\nrestored 0.0.28`,
+  }] })
+  const card = panel.view.root.findByProps({ 'data-phase': 'failed', className: 'dki-note dki-progress-inline dki-note-error' })
+  assert.match(text(card.findByProps({ role: 'alert' })), /Missing export/)
+  assert.match(text(card.findByType('details')), /restored 0.0.28/)
+  assert.ok(!card.findByType('details').props.open)
+})
+
 test('failure keeps only a short single-line detail', async (t) => {
   const panel = await renderPanel(t, {
     locale: 'zh',
